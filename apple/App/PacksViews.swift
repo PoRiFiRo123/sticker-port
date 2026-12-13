@@ -194,7 +194,8 @@ struct LibraryView: View {
             VStack(spacing: 6) {
                 if let j = store.justSent, let done = store.packs.first(where: { $0.id == j }) {
                     Text("Sent \(done.name(prefix: store.prefix)). Tap Add in WhatsApp, then come back.")
-                        .font(.footnote).foregroundStyle(Theme.text2).multilineTextAlignment(.center)
+                        .font(.footnote.weight(.semibold)).multilineTextAlignment(.center)
+                        .padding(.horizontal, 14).padding(.vertical, 8).glassCapsule()
                 }
                 Button { store.send(next) } label: {
                     VStack(spacing: 1) {

@@ -101,6 +101,8 @@ jobs:
             sleep 7
             xcrun simctl io "$UDID" screenshot "../shots-ios/$name$suffix.png"
           }
+          # warm-up: the first demo launch draws the made-up stickers
+          xcrun simctl launch "$UDID" tech.nishitrk.stickers -StickersDemo YES -StickersState ready >/dev/null; sleep 20
           for look in light dark; do
             xcrun simctl ui "$UDID" appearance $look
             suffix=$([ $look = dark ] && echo "-dark" || echo "")
