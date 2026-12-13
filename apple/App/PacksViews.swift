@@ -288,6 +288,7 @@ struct PackDetailView: View {
                 }
                 .padding(.horizontal, 16).padding(.bottom, 110)
             }
+            .background { AmbientBackground() }
             .navigationTitle(pack.name(prefix: store.prefix))
             .toolbar {
                 if pack.sentVersion != nil {

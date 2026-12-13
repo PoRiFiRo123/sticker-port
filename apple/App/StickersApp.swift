@@ -77,6 +77,7 @@ struct PacksTab: View {
                     LibraryView(pick: pick)
                 }
             }
+            .background { AmbientBackground() }
             .animation(.smooth, value: store.importing == nil)
             .animation(.smooth, value: store.packs.isEmpty)
         }

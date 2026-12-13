@@ -72,6 +72,7 @@ struct SettingsView: View {
                 } footer: { Text("Sticker Port · moves Android WhatsApp stickers to iPhone") }
             }
             .scrollContentBackground(.hidden)
+            .background { AmbientBackground() }
             .navigationTitle("Settings")
             .confirmationDialog("Delete all stickers from this app?", isPresented: $confirmReset, titleVisibility: .visible) {
                 Button("Delete everything", role: .destructive) { store.reset() }
