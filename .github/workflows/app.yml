@@ -1,0 +1,139 @@
+name: Stickers (iPhone)
+
+# Builds and tests the iPhone app (apple/, SwiftUI, XcodeGen):
+#   - Stickers.ipa : unsigned archive for a FREE Apple ID (pi-sideload, iloader or Sideloadly re-sign it). One target, no extensions = 1 app slot.
+#   - unit tests on the simulator (WebP header reader, pack splitting, conversion, the WhatsApp JSON)
+# On main it publishes Stickers.ipa as a GitHub Release "build-<run number>".
+# Screenshots (demo stickers, light + dark) when asked: "[shots]" in the commit message or Run workflow.
+# They go to the ci-screenshots branch as ios-<screen>.png.
+
+on:
+  push:
+    branches: [main, 'claude/**']
+  workflow_dispatch:
+    inputs:
+      screenshots: { description: 'Take simulator screenshots', type: boolean, default: true }
+
+permissions:
+  contents: write
+
+concurrency:
+  group: app-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  SHOTS: ${{ inputs.screenshots == true || contains(github.event.head_commit.message, '[shots]') }}
+
+jobs:
+  ios:
+    runs-on: macos-26
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: apple
+    steps:
+      - uses: actions/checkout@v4
+      - run: xcodebuild -version
+      - name: Generate the Xcode project
+        run: brew install xcodegen >/dev/null && xcodegen generate
+      - name: Resolve Swift packages
+        run: xcodebuild -resolvePackageDependencies -project Stickers.xcodeproj -scheme Stickers
+      - name: Build (unsigned archive)
+        run: |
+          set -o pipefail
+          mkdir -p build
+          xcodebuild -project Stickers.xcodeproj -scheme Stickers -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -archivePath build/app.xcarchive archive \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            CURRENT_PROJECT_VERSION=${{ github.run_number }} \
+            | tee build/xcodebuild.log | grep -E "error:|\*\* (ARCHIVE|BUILD)" || true
+          if [ ! -d build/app.xcarchive/Products/Applications ]; then
+            grep -n -B2 -A6 "error:" build/xcodebuild.log | head -120; exit 1
+          fi
+      - name: Ad-hoc sign and package the .ipa
+        run: |
+          APP=$(ls -d build/app.xcarchive/Products/Applications/*.app | head -1)
+          codesign --force --sign - "$APP"
+          mkdir -p Payload && cp -R "$APP" Payload/ && zip -qry ../Stickers.ipa Payload
+          ls -la ../Stickers.ipa
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios
+          path: |
+            Stickers.ipa
+            apple/build/xcodebuild.log
+          retention-days: 14
+          if-no-files-found: warn
+      - name: Pick a simulator
+        run: |
+          UDID=$(xcrun simctl list devices available -j | /usr/bin/python3 -c "
+          import json,sys
+          d=json.load(sys.stdin)['devices']
+          rts=sorted([k for k in d if 'iOS' in k], key=lambda k: [int(x) for x in k.split('iOS-')[-1].split('-')])
+          for rt in reversed(rts):
+            for dev in d[rt]:
+              if 'iPhone' in dev['name'] and 'Pro' in dev['name'] and 'Max' not in dev['name']:
+                print(dev['udid']); sys.exit()
+          ")
+          echo "UDID=$UDID" >> "$GITHUB_ENV"
+      - name: Unit tests
+        run: |
+          set -o pipefail
+          xcodebuild test -project Stickers.xcodeproj -scheme Stickers -destination "id=$UDID" \
+            -derivedDataPath build/dd CODE_SIGNING_ALLOWED=NO | tee build/test.log | grep -E "error:|Test Case .*(passed|failed)|\*\* TEST" || true
+          if ! grep -q "\*\* TEST SUCCEEDED \*\*" build/test.log; then
+            grep -n -B3 -A25 -E "error:|Fatal error|crashed|failed" build/test.log | head -150; exit 1
+          fi
+      - name: Screenshots (simulator, demo stickers)
+        if: env.SHOTS == 'true'
+        run: |
+          APP=$(ls -d build/dd/Build/Products/Debug-iphonesimulator/Stickers.app | head -1)
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl status_bar "$UDID" override --time 9:41 --batteryLevel 100 --batteryState charged
+          xcrun simctl install "$UDID" "$APP"
+          mkdir -p ../shots-ios
+          shot() {  # shot <name> <args...>
+            name=$1; shift
+            xcrun simctl terminate "$UDID" tech.nishitrk.stickers 2>/dev/null || true
+            xcrun simctl launch "$UDID" tech.nishitrk.stickers -StickersDemo YES "$@" >/dev/null
+            sleep 7
+            xcrun simctl io "$UDID" screenshot "../shots-ios/$name$suffix.png"
+          }
+          for look in light dark; do
+            xcrun simctl ui "$UDID" appearance $look
+            suffix=$([ $look = dark ] && echo "-dark" || echo "")
+            shot welcome -StickersState empty
+            shot importing -StickersState importing
+            shot packs -StickersState ready
+            shot pack -StickersState ready -StickersOpenPack 12
+            shot report -StickersState ready -StickersReport YES
+            shot settings -StickersState ready -StickersTab settings
+          done
+      - name: Publish screenshots to the ci-screenshots branch
+        if: env.SHOTS == 'true'
+        env: { GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}' }
+        run: bash ../.github/scripts/publish-shots.sh ../shots-ios ios
+
+  release:
+    if: github.ref == 'refs/heads/main' && needs.ios.result == 'success'
+    needs: [ios]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: ios, path: ios }
+      - name: Publish release
+        env: { GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}' }
+        run: |
+          TAG="build-${{ github.run_number }}"
+          {
+            echo "Stickers build ${{ github.run_number }} ($(git log -1 --format=%h))"
+            echo
+            echo "$(git log -1 --format=%s)"
+            echo
+            echo "- **iPhone:** install Stickers.ipa with pi-sideload, iloader or Sideloadly (needs a free app slot)."
+            echo "- Open the app, Choose zip, then add each pack to WhatsApp. When all are in, you can delete the app; WhatsApp keeps the stickers."
+          } > notes.md
+          gh release create "$TAG" ios/Stickers.ipa --title "Stickers (build ${{ github.run_number }})" --notes-file notes.md --latest

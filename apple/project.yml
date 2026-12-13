@@ -1,0 +1,80 @@
+# Sticker Port for iPhone: pick the zip of your Android WhatsApp stickers and it sends them to WhatsApp as packs.
+# Generate the Xcode project with `xcodegen` (CI does this on macOS). One target, no extensions = 1 free-Apple-ID app slot.
+# Liquid Glass comes from the iOS 26 SDK (CI builds on macos-26); iOS 18 gets a material fallback.
+name: Stickers
+options:
+  bundleIdPrefix: tech.nishitrk
+  deploymentTarget:
+    iOS: "18.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    CODE_SIGN_STYLE: Automatic
+packages:
+  ZIPFoundation:
+    url: https://github.com/weichsel/ZIPFoundation
+    from: "0.9.19"
+  SDWebImage:
+    url: https://github.com/SDWebImage/SDWebImage
+    from: "5.19.0"
+  SDWebImageWebPCoder:
+    url: https://github.com/SDWebImage/SDWebImageWebPCoder
+    from: "0.14.0"
+targets:
+  Stickers:
+    type: application
+    platform: iOS
+    sources: [App]
+    dependencies:
+      - package: ZIPFoundation
+      - package: SDWebImage
+      - package: SDWebImageWebPCoder
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: Stickers
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        ITSAppUsesNonExemptEncryption: false
+        UILaunchScreen:
+          UIColorName: LaunchColor
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        # canOpenURL("whatsapp://") needs this
+        LSApplicationQueriesSchemes: [whatsapp]
+        # "Open in Stickers" from Files, Google Drive or the share sheet for a .zip
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Zip archive
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [public.zip-archive, com.pkware.zip-archive]
+        LSSupportsOpeningDocumentsInPlace: false
+        StickersReleaseRepo: PoRiFiRo123/sticker-port
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: tech.nishitrk.stickers
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        TARGETED_DEVICE_FAMILY: "1"
+  StickersTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [Tests]
+    dependencies:
+      - target: Stickers
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        BUNDLE_LOADER: $(TEST_HOST)
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/Stickers.app/Stickers
+schemes:
+  Stickers:
+    build:
+      targets:
+        Stickers: all
+        StickersTests: [test]
+    test:
+      targets: [StickersTests]
