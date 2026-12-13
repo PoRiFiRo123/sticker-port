@@ -131,9 +131,9 @@ final class Store {
                                     tray: tray, stickers: files, emoji: emoji.isEmpty ? "🙂" : String(emoji.prefix(1)), animated: pack.animated))
             mark(pack)
         } catch let e as WhatsApp.SendError {
-            error = e.errorDescription
+            self.error = e.errorDescription
         } catch {
-            error = WhatsApp.SendError.missing.errorDescription
+            self.error = WhatsApp.SendError.missing.errorDescription
         }
     }
 
