@@ -142,6 +142,43 @@ def tools(*args, timeout=180):
     return p.returncode == 0 and "panicked" not in out, out
 
 
+def tools_live(*args, timeout=300, quiet=False):
+    """Runs idevice-tools and shows its output as it comes (indented); returns (ok, output)."""
+    p = subprocess.Popen([BIN, *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
+                         stdin=subprocess.DEVNULL, start_new_session=True)
+    lines = []
+
+    def pump():
+        for line in p.stdout:
+            lines.append(line.rstrip())
+            if not quiet:
+                print("    " + line.rstrip()[:220], flush=True)
+
+    t = threading.Thread(target=pump, daemon=True)
+    t.start()
+    try:
+        p.wait(timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(p.pid, signal.SIGTERM)
+        except OSError:
+            pass
+        t.join(2)
+        return False, "\n".join(lines) + f"\n(no answer after {timeout} s)"
+    t.join(2)
+    out = "\n".join(lines)
+    return p.returncode == 0 and "panicked" not in out, out
+
+
+def reachable(host, port=80, timeout=10):
+    import socket
+    try:
+        socket.create_connection((host, port), timeout).close()
+        return True
+    except OSError:
+        return False
+
+
 def installed_apps():
     ok, out = tools("instproxy", "lookup", timeout=60)
     return [l.strip() for l in out.splitlines() if re.match(r"^[\w.-]+$", l.strip())] if ok else None
@@ -200,7 +237,8 @@ def setup(update=False):
     if not ok:
         sys.exit(f"Can't reach the iPhone over USB:\n{out[-800:]}\n\nUnplug the cable and plug it back in, unlock the "
                  "iPhone (tap Trust if it asks), then run setup again. A charge-only cable won't work.")
-    info = dict(re.findall(r'"?(DeviceName|ProductVersion|ProductType)"?\s*[:=]\s*"?([^",\n]+)', out))
+    info = dict(re.findall(r'"?(DeviceName|ProductVersion|ProductType)"?\s*[:=]\s*(?:String\()?"?([^"\n)]+)', out))
+    info = {k: v.strip().rstrip(",") for k, v in info.items()}
     print(f"{info.get('DeviceName', 'iPhone')} · iOS {info.get('ProductVersion', '?')} · {info.get('ProductType', '?')}")
 
     say("4/5 Developer disk image (lets WebDriverAgent run; stays until the iPhone restarts)")
@@ -251,11 +289,28 @@ def install_ddi():
         if head.startswith(b"version https://git-lfs"):       # big files are in Git LFS
             download(f"https://media.githubusercontent.com/media/{DDI_PATH}/{name}", path)
     link_ddi_payloads()
-    ok, out = tools("cryptexd", "install-ddi", DDI, timeout=600)
-    print(out[-600:])
+
+    print("  a) the iPhone's developer channel (over USB)…", flush=True)
+    ok, out = tools_live("cryptexd", "list", timeout=90)
+    if not ok:
+        sys.exit("The iPhone's developer channel didn't answer. Keep the iPhone unlocked, check Settings › Privacy & "
+                 "Security › Developer Mode is on, unplug and replug the cable, and run setup again.")
+    if "com.apple.MobileAsset.DDI" in out:
+        print("  already installed (it stays until the iPhone restarts)")
+        return
+
+    print("  b) Apple's signing server (gs.apple.com)…", flush=True)
+    if not reachable("gs.apple.com", 80):
+        sys.exit("This Pi can't reach gs.apple.com (Apple's signing server). Check its internet, then run setup again.")
+    print("    reachable")
+
+    print("  c) personalising and installing it (usually under a minute)…", flush=True)
+    ok, out = tools_live("cryptexd", "install-ddi", DDI, timeout=300)
     if not ok and "already installed" not in out:
-        sys.exit("Couldn't install the developer disk image (needs internet for Apple's signing server). "
-                 "Is Developer Mode on (Settings › Privacy & Security)?")
+        hint = ("Apple's signing server didn't answer in time; run setup again in a few minutes."
+                if "no answer after" in out else
+                "Send Claude the lines above.")
+        sys.exit(f"Couldn't install the developer disk image. {hint}")
 
 
 def link_ddi_payloads():
