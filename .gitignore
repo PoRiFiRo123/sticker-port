@@ -3,3 +3,4 @@ apple/App/Info.plist
 apple/build/
 *.ipa
 .DS_Store
+pi/__pycache__/

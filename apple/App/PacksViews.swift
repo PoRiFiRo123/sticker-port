@@ -118,6 +118,7 @@ struct LibraryView: View {
     @Environment(\.scenePhase) private var phase
     var pick: () -> Void
     @State private var showReport = false
+    @State private var showLiftHelp = false
     @State private var open: Pack?
     private let columns = [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
 
@@ -139,6 +140,7 @@ struct LibraryView: View {
                         .card(14)
                     }.buttonStyle(.plain)
                 }
+                LiftCard(help: { showLiftHelp = true })
                 Text("Packs").font(.title3.weight(.bold)).padding(.top, 4)
                 LazyVGrid(columns: columns, spacing: 12) {
                     ForEach(packs) { p in
@@ -159,10 +161,12 @@ struct LibraryView: View {
         }
         .navigationDestination(item: $open) { PackDetailView(packID: $0.id) }
         .sheet(isPresented: $showReport) { ReportView() }
+        .sheet(isPresented: $showLiftHelp) { LiftHelpView() }
         .task {
             // CI screenshots: -StickersOpenPack <n> / -StickersReport YES
             if store.demo, let n = Store.arg("-StickersOpenPack").flatMap(Int.init), n < packs.count { open = packs[n] }
             if store.demo, Store.arg("-StickersReport") == "YES" { showReport = true }
+            if store.demo, Store.arg("-StickersLiftHelp") == "YES" { showLiftHelp = true }
         }
         .safeAreaInset(edge: .bottom) { nextBar.padding(.horizontal, 16).padding(.bottom, 8) }
     }
@@ -355,6 +359,110 @@ struct ReportView: View {
             .navigationTitle("Import report")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        }
+    }
+}
+
+// MARK: - iPhone sticker drawer
+
+/// Entry to LiftView: the iPhone's own stickers (Messages, the emoji keyboard, Markup).
+struct LiftCard: View {
+    @Environment(Store.self) private var store
+    var help: () -> Void
+    @AppStorage("lift.index") private var savedIndex = 0
+
+    var body: some View {
+        let total = store.liftOrder.count
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                Image(systemName: "message.fill").font(.system(size: 17, weight: .semibold)).foregroundStyle(Accent.onAccent)
+                    .frame(width: 36, height: 36).background(Theme.on, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("iPhone sticker drawer").font(.headline)
+                    Text("For iMessage, the emoji keyboard and Markup").font(.caption).foregroundStyle(Theme.text2)
+                }
+            }
+            Text("iOS only takes stickers one at a time, through Add Sticker. Your Pi can do the tapping (about 5 seconds each), or add favourites by hand.")
+                .font(.subheadline).foregroundStyle(Theme.text2)
+            HStack(spacing: 10) {
+                Button { store.openLift() } label: {
+                    Label(savedIndex > 0 ? "Open at \(min(savedIndex, max(total - 1, 0)) + 1)" : "Open", systemImage: "hand.tap")
+                        .frame(maxWidth: .infinity)
+                }
+                .glassButton(prominent: true)
+                Button(action: help) { Label("With the Pi", systemImage: "cpu").frame(maxWidth: .infinity) }.glassButton()
+            }
+            .controlSize(.regular)
+        }
+        .card(16)
+    }
+}
+
+/// How to let the Pi add every sticker (pi/imessage.py).
+struct LiftHelpView: View {
+    @Environment(Store.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    @State private var copied: String?
+    static let base = "curl -fsSL https://raw.githubusercontent.com/PoRiFiRo123/sticker-port/main/pi/imessage.sh | bash -s"
+
+    var body: some View {
+        let total = store.liftOrder.count
+        let hours = Double(total) * 5 / 3600
+        NavigationStack {
+            List {
+                Section {
+                    Text("Your Pi touches and holds each sticker in this app and taps Add Sticker, using Apple's test runner (WebDriverAgent). WhatsApp packs aren't touched.")
+                        .font(.subheadline)
+                }
+                Section("Before you start") {
+                    Row(n: 1, text: "Free 3 app slots: this app, plus 2 for WebDriverAgent. Remove Lights for now; it goes back after.")
+                    Row(n: 2, text: "Plug the iPhone into Frame with a cable and keep it unlocked with this app open. It keeps the screen on.")
+                    Row(n: 3, text: "Animated stickers go in as stills. WhatsApp keeps them animated.")
+                }
+                Section {
+                    command("setup", "Installs what's needed and WebDriverAgent")
+                    command("probe", "Tries one sticker and checks Add Sticker shows up")
+                    command("start", "Adds them all, in the background")
+                    command("status", "How far it's got")
+                } header: { Text("On Frame (SSH)") } footer: {
+                    Text("\(total.formatted()) stickers at about 5 s each is roughly \(hours < 1 ? "under an hour" : "\(Int(hours.rounded())) hours"). It picks up where it stopped if anything breaks.")
+                }
+                Section("When it's done") {
+                    Text("Delete this app and WebDriverAgent. The stickers stay in the drawer and sync to your other Apple devices through iCloud.")
+                        .font(.subheadline)
+                }
+            }
+            .navigationTitle("Add with the Pi")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        }
+    }
+
+    private func command(_ verb: String, _ what: String) -> some View {
+        Button {
+            UIPasteboard.general.string = "\(Self.base) \(verb)"
+            copied = verb
+        } label: {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack {
+                    Text(verb).font(.body.monospaced().weight(.semibold)).foregroundStyle(Color.primary)
+                    Spacer()
+                    Image(systemName: copied == verb ? "checkmark" : "doc.on.doc").foregroundStyle(Theme.on)
+                }
+                Text(what).font(.caption).foregroundStyle(Theme.text2)
+            }
+        }
+    }
+
+    private struct Row: View {
+        var n: Int
+        var text: String
+        var body: some View {
+            HStack(alignment: .top, spacing: 10) {
+                Text("\(n)").font(.footnote.weight(.bold)).foregroundStyle(Theme.on)
+                    .frame(width: 22, height: 22).background(Theme.on.opacity(0.15), in: Circle())
+                Text(text).font(.subheadline)
+            }
         }
     }
 }

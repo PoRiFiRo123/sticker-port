@@ -1,0 +1,693 @@
+#!/usr/bin/env python3
+"""Adds every Sticker Port sticker to the iPhone's own sticker drawer (Messages, the emoji keyboard, Markup).
+
+iOS gives apps no way to add stickers there. The only way in is "Add Sticker", which appears when you touch and hold
+the subject of a picture. So this does what Apple's UI tests do: WebDriverAgent (Appium's XCTest runner, signed by
+pi-sideload with your free Apple ID) runs on the iPhone, and this script asks it, sticker by sticker, to open
+stickerport://lift?i=<n> in Sticker Port, touch and hold the picture, and tap Add Sticker.
+
+    python3 imessage.py setup     installs what's needed: usbmuxd, idevice-tools, the developer disk image, WebDriverAgent
+    python3 imessage.py probe     tries one sticker, works out which viewer shows Add Sticker, saves what it saw
+    python3 imessage.py start     adds them all in the background (resumes where it stopped)
+    python3 imessage.py status    how far it's got        stop    stops after the current sticker
+    python3 imessage.py run       same as start, in the foreground        log    the last lines of the log
+    python3 imessage.py retry     tries the ones that didn't go in (no subject found, no menu…) again
+
+Needs: the iPhone plugged into this Pi with a cable (XCTest on iOS 17+ only runs over USB) and unlocked, with Sticker
+Port open and the stickers imported; 3 free app slots (Sticker Port, plus 2 for WebDriverAgent). Only Python's
+standard library. Files live in ~/.sticker-port.
+"""
+import json
+import os
+import plistlib
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+
+HOME = os.path.expanduser("~")
+DIR = os.environ.get("STICKER_PORT_DIR", os.path.join(HOME, ".sticker-port"))
+BIN = os.path.join(DIR, "bin", "idevice-tools")
+DDI = os.path.join(DIR, "ddi")
+STATE = os.path.join(DIR, "state.json")
+LOG = os.path.join(DIR, "run.log")
+PID = os.path.join(DIR, "run.pid")
+STOP = os.path.join(DIR, "stop")
+PS_DIR = os.path.join(HOME, ".pi-sideload")
+PS_BIN = os.path.join(PS_DIR, "bin", "pi-sideload")
+
+REPO = "PoRiFiRo123/sticker-port"
+TOOLS_URL = f"https://github.com/{REPO}/releases/download/pi-tools"
+APP_URL = f"https://github.com/{REPO}/releases/latest/download/Stickers.ipa"
+DDI_PATH = "doronz88/DeveloperDiskImage/main/PersonalizedImages/Xcode_iOS_DDI_Cryptex"
+DDI_FILES = ["BuildManifest.plist", "Image.dmg", "Image.dmg.trustcache", "Image.dmg.cryptex_info", "Image.dmg.root_hash"]
+WDA_PREFIX = "tech.nishitrk.wda.xctrunner"       # pi-sideload makes it tech.nishitrk.wda.xctrunner.<TEAMID>
+APP_PREFIX = "tech.nishitrk.stickers"
+ADD_LABELS = [s.strip() for s in os.environ.get("STICKER_ADD_LABEL", "Add Sticker").split("|") if s.strip()]
+
+HOLD = float(os.environ.get("STICKER_HOLD", "1.2"))      # seconds to touch and hold
+AFTER = float(os.environ.get("STICKER_AFTER", "1.0"))    # wait after Add Sticker before the next one
+
+
+# ---------------------------------------------------------------- small helpers
+
+def log(msg):
+    line = f"{time.strftime('%Y-%m-%d %H:%M:%S')} {msg}"
+    if sys.stdout.isatty() or os.environ.get("STICKER_ECHO"):
+        print(line, flush=True)
+    os.makedirs(DIR, exist_ok=True)
+    with open(LOG, "a") as f:
+        f.write(line + "\n")
+
+
+def say(msg):
+    print(f"\n\033[1m{msg}\033[0m", flush=True)
+
+
+def load_state():
+    try:
+        with open(STATE) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def save_state(state):
+    os.makedirs(DIR, exist_ok=True)
+    tmp = STATE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(state, f, indent=1)
+    os.replace(tmp, STATE)
+
+
+def notify(text):
+    """Telegram / Discord, with the settings pi-sideload already has (~/.pi-sideload/config.json)."""
+    try:
+        with open(os.path.join(PS_DIR, "config.json")) as f:
+            cfg = json.load(f)
+    except (OSError, ValueError):
+        return
+    try:
+        if cfg.get("telegram_bot_token") and cfg.get("telegram_chat_id"):
+            body = urllib.parse.urlencode({"chat_id": cfg["telegram_chat_id"], "text": text}).encode()
+            urllib.request.urlopen(f"https://api.telegram.org/bot{cfg['telegram_bot_token']}/sendMessage", body, timeout=20)
+        if cfg.get("discord_webhook"):
+            req = urllib.request.Request(cfg["discord_webhook"].strip(), json.dumps({"content": text}).encode(),
+                                         {"Content-Type": "application/json", "User-Agent": "sticker-port"})
+            urllib.request.urlopen(req, timeout=20)
+    except Exception as e:  # noqa: BLE001 - a failed message mustn't stop the run
+        log(f"message not sent: {e}")
+
+
+def download(url, path):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    req = urllib.request.Request(url, headers={"User-Agent": "sticker-port"})
+    with urllib.request.urlopen(req, timeout=300) as r, open(path + ".part", "wb") as f:
+        shutil.copyfileobj(r, f)
+    os.replace(path + ".part", path)
+
+
+def tools(*args, timeout=180):
+    """Runs idevice-tools (first USB iPhone) and returns (ok, combined output)."""
+    try:
+        p = subprocess.run([BIN, *args], capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        return False, f"timed out after {timeout}s"
+    out = (p.stdout + ("\n" + p.stderr if p.stderr.strip() else "")).strip()
+    return p.returncode == 0 and "panicked" not in out, out
+
+
+def installed_apps():
+    ok, out = tools("instproxy", "lookup", timeout=60)
+    return [l.strip() for l in out.splitlines() if re.match(r"^[\w.-]+$", l.strip())] if ok else None
+
+
+def find_app(prefix):
+    apps = installed_apps() or []
+    return next((a for a in apps if a == prefix or a.startswith(prefix + ".")), None)
+
+
+# ---------------------------------------------------------------- setup
+
+def setup(update=False):
+    if os.uname().machine not in ("aarch64", "arm64"):
+        sys.exit("This is built for a 64-bit Raspberry Pi (aarch64).")
+
+    say("1/5 usbmuxd (talks to the iPhone over USB)")
+    if not shutil.which("usbmuxd") and not os.path.exists("/usr/sbin/usbmuxd"):
+        subprocess.run(["sudo", "apt-get", "install", "-y", "usbmuxd"], check=True)
+    print("ok")
+
+    say("2/5 idevice-tools")
+    if update or not os.path.exists(BIN):
+        download(f"{TOOLS_URL}/idevice-tools-linux-arm64", BIN)
+        os.chmod(BIN, 0o755)
+    print(BIN)
+
+    say("3/5 The iPhone (plugged into this Pi, unlocked)")
+    ok, out = tools("ideviceinfo", timeout=60)
+    if not ok and re.search(r"pair|Pair|InvalidHostID|PasswordProtected", out):
+        print("Not paired with this Pi yet. Unlock the iPhone and tap Trust (then enter the passcode).")
+        ok, out = tools("pair", timeout=180)
+        print(out[-400:])
+        ok, out = tools("ideviceinfo", timeout=60)
+    if not ok:
+        sys.exit(f"Can't reach the iPhone over USB:\n{out[-800:]}\n\nIs it plugged in, unlocked, and set to Trust this Pi?")
+    info = dict(re.findall(r'"?(DeviceName|ProductVersion|ProductType)"?\s*[:=]\s*"?([^",\n]+)', out))
+    print(f"{info.get('DeviceName', 'iPhone')} · iOS {info.get('ProductVersion', '?')} · {info.get('ProductType', '?')}")
+
+    say("4/5 Developer disk image (lets WebDriverAgent run; stays until the iPhone restarts)")
+    install_ddi()
+
+    say("5/5 Apps on the iPhone")
+    apps = installed_apps()
+    if apps is None:
+        sys.exit("Couldn't list the apps on the iPhone.")
+    app = find_app(APP_PREFIX)
+    print(f"Sticker Port: {app or 'NOT INSTALLED'}")
+    wda = find_app(WDA_PREFIX)
+    if not wda or update:
+        if not os.path.exists(PS_BIN):
+            sys.exit("pi-sideload isn't set up on this Pi (~/.pi-sideload). It signs WebDriverAgent with your Apple ID.")
+        ipa = os.path.join(DIR, "WDA.ipa")
+        download(f"{TOOLS_URL}/WDA.ipa", ipa)
+        print("Installing WebDriverAgent (signs it with your Apple ID; takes a minute)…")
+        p = subprocess.run([PS_BIN, "install", ipa, "--usb", "--dir", PS_DIR, "--extensions", "register"],
+                           capture_output=True, text=True, timeout=900, stdin=subprocess.DEVNULL)
+        print((p.stdout + p.stderr).strip()[-1500:])
+        if p.returncode != 0:
+            sys.exit("WebDriverAgent didn't install. If it says the app limit is reached, delete an app you sideloaded "
+                     "(say Lights) to free slots: Sticker Port + WebDriverAgent need 3.")
+        wda = find_app(WDA_PREFIX)
+    print(f"WebDriverAgent: {wda or 'NOT FOUND'}")
+    if not app:
+        print(f"\nInstall Sticker Port and import your zip first ({APP_URL}).")
+        return
+    say("Ready. Next: probe (tries one sticker).")
+
+
+def install_ddi():
+    for name in DDI_FILES:
+        path = os.path.join(DDI, name)
+        if os.path.exists(path) and os.path.getsize(path) > 200:
+            continue
+        print(f"downloading {name}")
+        download(f"https://raw.githubusercontent.com/{DDI_PATH}/{name}", path)
+        with open(path, "rb") as f:
+            head = f.read(200)
+        if head.startswith(b"version https://git-lfs"):       # big files are in Git LFS
+            download(f"https://media.githubusercontent.com/media/{DDI_PATH}/{name}", path)
+    link_ddi_payloads()
+    ok, out = tools("cryptexd", "install-ddi", DDI, timeout=600)
+    print(out[-600:])
+    if not ok and "already installed" not in out:
+        sys.exit("Couldn't install the developer disk image (needs internet for Apple's signing server). "
+                 "Is Developer Mode on (Settings › Privacy & Security)?")
+
+
+def link_ddi_payloads():
+    """cryptexd reads the payloads at the paths BuildManifest.plist names; point those at the downloaded files."""
+    by_key = {"Cryptex1,GenericDmg": "Image.dmg", "Cryptex1,GenericTrustCache": "Image.dmg.trustcache",
+              "Cryptex1,CryptexInfoPlist": "Image.dmg.cryptex_info", "Cryptex1,GenericVolume": "Image.dmg.root_hash"}
+    try:
+        with open(os.path.join(DDI, "BuildManifest.plist"), "rb") as f:
+            manifest = plistlib.load(f)
+    except (OSError, plistlib.InvalidFileException):
+        return
+    for identity in manifest.get("BuildIdentities", []):
+        for key, local in by_key.items():
+            rel = identity.get("Manifest", {}).get(key, {}).get("Info", {}).get("Path")
+            if not rel:
+                continue
+            target = os.path.join(DDI, rel)
+            if not os.path.exists(target):
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                os.symlink(os.path.join(DDI, local), target)
+
+
+# ---------------------------------------------------------------- WebDriverAgent
+
+class WDAError(Exception):
+    pass
+
+
+class Bridge:
+    """idevice-tools xctest --bridge: starts WebDriverAgent on the iPhone and forwards its HTTP port to localhost."""
+
+    def __init__(self, runner):
+        self.runner, self.proc, self.url = runner, None, None
+
+    def start(self, timeout=150):
+        self.stop()
+        log(f"starting WebDriverAgent ({self.runner})")
+        self.proc = subprocess.Popen([BIN, "xctest", "--bridge", "--wda-timeout", "120", self.runner],
+                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
+                                     stdin=subprocess.DEVNULL, start_new_session=True)
+        found = threading.Event()
+
+        def pump():
+            for line in self.proc.stdout:
+                line = line.rstrip()
+                m = re.search(r"WDA URL:\s*(\S+)", line)
+                if m:
+                    self.url = m.group(1).rstrip("/")
+                    found.set()
+                if line and ("error" in line.lower() or "WDA" in line or "XCTest" in line):
+                    log(f"  wda: {line[:200]}")
+            found.set()
+
+        threading.Thread(target=pump, daemon=True).start()
+        found.wait(timeout)
+        if not self.url:
+            self.stop()
+            raise WDAError("WebDriverAgent didn't start. Is the iPhone unlocked, and is "
+                           "Settings › Developer › Enable UI Automation on?")
+        log(f"WebDriverAgent at {self.url}")
+        return self.url
+
+    def stop(self):
+        if self.proc and self.proc.poll() is None:
+            try:
+                os.killpg(self.proc.pid, signal.SIGTERM)
+                self.proc.wait(10)
+            except (OSError, subprocess.TimeoutExpired):
+                self.proc.kill()
+        self.proc, self.url = None, None
+
+
+class WDA:
+    W3C_ELEMENT = "element-6066-11e4-a52e-4f735466cecf"
+
+    def __init__(self, url):
+        self.base, self.sid = url, None
+
+    def call(self, method, path, body=None, timeout=30):
+        data = json.dumps(body).encode() if body is not None else None
+        req = urllib.request.Request(self.base + path, data=data, method=method,
+                                     headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return json.load(r)
+        except urllib.error.HTTPError as e:
+            try:
+                return json.load(e)
+            except ValueError:
+                raise WDAError(f"{method} {path}: HTTP {e.code}") from e
+        except (urllib.error.URLError, OSError, ValueError) as e:
+            raise WDAError(f"{method} {path}: {e}") from e
+
+    def s(self, path):
+        return f"/session/{self.sid}{path}"
+
+    def start_session(self):
+        r = self.call("POST", "/session", {"capabilities": {"alwaysMatch": {"shouldWaitForQuiescence": False}}}, timeout=90)
+        self.sid = r.get("sessionId") or (r.get("value") or {}).get("sessionId")
+        if not self.sid:
+            raise WDAError(f"no session: {str(r)[:300]}")
+        self.call("POST", self.s("/appium/settings"), {"settings": {
+            "waitForIdleTimeout": 0, "animationCoolOffTimeout": 0, "snapshotMaxDepth": 60}})
+        size = self.call("GET", self.s("/window/size")).get("value") or {}
+        self.width, self.height = size.get("width", 390), size.get("height", 844)
+
+    def open_url(self, url):
+        self.call("POST", self.s("/url"), {"url": url})
+
+    def find(self, using, value):
+        v = self.call("POST", self.s("/element"), {"using": using, "value": value}).get("value") or {}
+        return v.get("ELEMENT") or v.get(self.W3C_ELEMENT) if isinstance(v, dict) and "error" not in v else None
+
+    def find_all(self, using, value):
+        v = self.call("POST", self.s("/elements"), {"using": using, "value": value}).get("value") or []
+        return [e.get("ELEMENT") or e.get(self.W3C_ELEMENT) for e in v if isinstance(e, dict)] if isinstance(v, list) else []
+
+    def attr(self, el, name):
+        return self.call("GET", self.s(f"/element/{el}/attribute/{name}")).get("value")
+
+    def rect(self, el):
+        return self.call("GET", self.s(f"/element/{el}/rect")).get("value") or {}
+
+    def click(self, el):
+        self.call("POST", self.s(f"/element/{el}/click"))
+
+    def hold(self, x, y, secs):
+        self.call("POST", self.s("/wda/touchAndHold"), {"x": x, "y": y, "duration": secs}, timeout=30 + secs)
+
+    def tap(self, x, y):
+        self.call("POST", self.s("/wda/tap"), {"x": x, "y": y})
+
+    def accept_alert(self):
+        """Taps the default button of a system alert, if one is up (say "Open in Stickers?")."""
+        try:
+            text = self.call("GET", self.s("/alert/text")).get("value")
+            if isinstance(text, str) and text:
+                log(f"alert: {text[:120]}")
+                self.call("POST", self.s("/alert/accept"))
+                return True
+        except WDAError:
+            pass
+        return False
+
+    def source(self):
+        return self.call("GET", "/source?format=xml", timeout=60).get("value") or ""
+
+    def screenshot(self, path):
+        import base64
+        png = self.call("GET", "/screenshot", timeout=60).get("value") or ""
+        with open(path, "wb") as f:
+            f.write(base64.b64decode(png))
+
+
+# ---------------------------------------------------------------- one sticker
+
+def add_predicate():
+    return " OR ".join(f"label ==[c] '{l}' OR name ==[c] '{l}'" for l in ADD_LABELS)
+
+
+def wait_state(wda, i, timeout):
+    """sp-state in Sticker Port: 'ready <i>', 'nosubject <i>', 'error <i>' (or 'loading <i>')."""
+    end = time.time() + timeout
+    while time.time() < end:
+        el = wda.find("accessibility id", "sp-state")
+        if el:
+            label = str(wda.attr(el, "label") or "")
+            m = re.match(r"(\w+) (\d+)$", label.strip())
+            if m and int(m.group(2)) == i and m.group(1) != "loading":
+                return m.group(1)
+        time.sleep(0.25)
+    return None
+
+
+def read_total(wda, timeout=8):
+    """'<n> of <total>' at the top of the sticker viewer."""
+    end = time.time() + timeout
+    while time.time() < end:
+        el = wda.find("accessibility id", "sp-index")
+        m = re.search(r"of (\d+)", str(wda.attr(el, "label") or "")) if el else None
+        if m:
+            return int(m.group(1))
+        time.sleep(0.3)
+    return None
+
+
+def press_point(wda, mode):
+    if mode == "va":
+        el = wda.find("accessibility id", "sp-image")
+        if el:
+            r = wda.rect(el)
+            if r.get("width"):
+                return r["x"] + r["width"] / 2, r["y"] + r["height"] / 2
+    else:
+        # Quick Look: the biggest image on screen
+        best = None
+        for el in wda.find_all("class name", "XCUIElementTypeImage")[:12]:
+            r = wda.rect(el)
+            area = r.get("width", 0) * r.get("height", 0)
+            if area > 10000 and (not best or area > best[0]):
+                best = (area, r)
+        if best:
+            r = best[1]
+            return r["x"] + r["width"] / 2, r["y"] + r["height"] / 2
+    return wda.width / 2, wda.height / 2
+
+
+def wait_add_button(wda, timeout):
+    end = time.time() + timeout
+    while time.time() < end:
+        el = wda.find("predicate string", add_predicate())
+        if el:
+            return el
+        time.sleep(0.2)
+    return None
+
+
+def add_one(wda, i, mode):
+    """Returns 'added', 'nosubject', 'nomenu', 'error' or 'timeout'."""
+    wda.open_url(f"stickerport://lift?i={i}&mode={mode}")
+    state = wait_state(wda, i, 8) if mode == "va" else None
+    if mode == "va" and state is None:
+        wda.accept_alert()            # "Open in Stickers?" if iOS asks
+        state = wait_state(wda, i, 6)
+    if mode == "ql":
+        time.sleep(1.6)
+        state = "ready"
+    if state != "ready":
+        return state or "timeout"
+    x, y = press_point(wda, mode)
+    wda.hold(x, y, HOLD)
+    btn = wait_add_button(wda, 2.5)
+    if not btn:
+        wda.hold(x, y, HOLD + 0.8)
+        btn = wait_add_button(wda, 3)
+    if not btn:
+        return "nomenu"
+    wda.click(btn)
+    time.sleep(AFTER)
+    return "added"
+
+
+# ---------------------------------------------------------------- probe
+
+def ui_labels(xml):
+    out = []
+    try:
+        root = ET.fromstring(xml)
+    except ET.ParseError:
+        return out
+    for el in root.iter():
+        t = el.get("type", "")
+        label = el.get("label") or el.get("name") or ""
+        if label and el.get("visible") == "true" and t.endswith(("Button", "MenuItem", "Cell", "StaticText")):
+            out.append(f"{t.replace('XCUIElementType', '')}: {label}")
+    return out
+
+
+def connect():
+    runner = find_app(WDA_PREFIX)
+    if not runner:
+        sys.exit("WebDriverAgent isn't on the iPhone. Run setup first.")
+    bridge = Bridge(runner)
+    wda = WDA(bridge.start())
+    wda.start_session()
+    return bridge, wda
+
+
+def probe():
+    folder = os.path.join(DIR, "probe-" + time.strftime("%Y%m%d-%H%M%S"))
+    os.makedirs(folder)
+    state = load_state()
+    i = state.get("next", 0)
+    bridge, wda = connect()
+    report = []
+
+    def dump(name):
+        try:
+            xml = wda.source()
+            with open(os.path.join(folder, name + ".xml"), "w") as f:
+                f.write(xml)
+            wda.screenshot(os.path.join(folder, name + ".png"))
+            return xml
+        except WDAError as e:
+            report.append(f"{name}: couldn't save ({e})")
+            return ""
+
+    try:
+        for mode in ("va", "ql"):
+            say(f"Viewer '{mode}' ({'in Sticker Port' if mode == 'va' else 'Quick Look'}), sticker {i + 1}")
+            wda.open_url(f"stickerport://lift?i={i}&mode={mode}")
+            st = wait_state(wda, i, 10) if mode == "va" else (time.sleep(2) or "ready")
+            if mode == "va" and st is None and wda.accept_alert():
+                st = wait_state(wda, i, 8)
+            total = read_total(wda)
+            report.append(f"{mode}: opened, state={st}, total={total}")
+            dump(f"{mode}-1-open")
+            if st not in ("ready", "nosubject"):
+                continue
+            x, y = press_point(wda, mode)
+            wda.hold(x, y, HOLD)
+            time.sleep(0.6)
+            xml = dump(f"{mode}-2-held")
+            labels = ui_labels(xml)
+            report.append(f"{mode}: after touch and hold at ({x:.0f}, {y:.0f}): " + "; ".join(labels[:30]))
+            btn = wait_add_button(wda, 2)
+            if not btn:
+                print("  no Add Sticker. On screen:", "; ".join(labels[:20]) or "(nothing readable)")
+                wda.tap(wda.width * 0.08, wda.height * 0.5)   # close any menu
+                continue
+            wda.click(btn)
+            time.sleep(1.5)
+            after = ui_labels(dump(f"{mode}-3-added"))
+            report.append(f"{mode}: tapped Add Sticker; then on screen: " + "; ".join(after[:30]))
+            state.update(mode=mode, next=i + 1, total=total or state.get("total"), added=state.get("added", 0) + 1)
+            state.setdefault("results", {})[str(i)] = "added"
+            save_state(state)
+            say(f"✅ It works in '{mode}': sticker {i + 1} went into the sticker drawer. Check it in Messages › + › Stickers.")
+            print(f"Then: python3 {sys.argv[0]} start   (about {((total or 0) - i - 1) * 5 / 3600:.1f} h)")
+            break
+        else:
+            say("Neither viewer showed Add Sticker.")
+            print(f"Screens and UI trees are in {folder}. Send that folder (zip it) to Claude to adjust the script.")
+    finally:
+        with open(os.path.join(folder, "report.txt"), "w") as f:
+            f.write("\n".join(report) + "\n")
+        bridge.stop()
+    print(f"\nSaved: {folder}")
+
+
+# ---------------------------------------------------------------- run
+
+def run(only=None):
+    if os.path.exists(STOP):
+        os.remove(STOP)
+    state = load_state()
+    mode = state.get("mode")
+    if not mode:
+        sys.exit("Run probe first (it works out how to add stickers on this iPhone).")
+    results = state.setdefault("results", {})
+    bridge, wda = connect()
+    total = None
+    restarts = 0
+    started, done_here = time.time(), 0
+    try:
+        wda.open_url(f"stickerport://lift?i={state.get('next', 0)}&mode={mode}")
+        total = read_total(wda) or state.get("total")
+        if not total:
+            raise WDAError("Couldn't read how many stickers there are. Is Sticker Port open with stickers imported?")
+        state["total"] = total
+        todo = only if only is not None else range(state.get("next", 0), total)
+        log(f"adding {len(todo)} stickers ({mode} viewer), from {todo[0] + 1 if len(todo) else '-'} of {total}")
+        if only is None and state.get("next", 0) == 0:
+            notify(f"🧩 Adding {total} stickers to the iPhone's sticker drawer. Keep it plugged in and unlocked.")
+        k = 0
+        while k < len(todo):
+            if os.path.exists(STOP):
+                log("stopped (asked to)")
+                break
+            i = todo[k]
+            try:
+                res = add_one(wda, i, mode)
+            except WDAError as e:
+                restarts += 1
+                log(f"sticker {i + 1}: lost WebDriverAgent ({e}); restarting ({restarts})")
+                if restarts > 8:
+                    notify(f"⚠️ Stickers: stopped at {i + 1} of {total} — WebDriverAgent keeps dropping. Is the iPhone unlocked?")
+                    raise
+                bridge.stop()
+                time.sleep(5)
+                bridge, wda = connect()
+                continue
+            results[str(i)] = res
+            if res == "added":
+                state["added"] = state.get("added", 0) + 1
+            else:
+                log(f"sticker {i + 1}: {res}")
+            if only is None:
+                state["next"] = i + 1
+            save_state(state)
+            k += 1
+            done_here += 1
+            if done_here % 25 == 0:
+                per = (time.time() - started) / done_here
+                left = (len(todo) - k) * per
+                log(f"{i + 1}/{total} · {state.get('added', 0)} added · {per:.1f} s each · about {left / 3600:.1f} h left")
+            if done_here % 500 == 0:
+                notify(f"🧩 Stickers: {i + 1} of {total} done.")
+        failed = [int(k) for k, v in results.items() if v != "added"]
+        if only is None and state.get("next", 0) >= total:
+            msg = f"✅ All {total} stickers went through: {state.get('added', 0)} added"
+            msg += f", {len(failed)} didn't (python3 imessage.py retry)." if failed else "."
+            log(msg)
+            notify(msg + " You can delete WebDriverAgent and Sticker Port now.")
+    finally:
+        bridge.stop()
+
+
+def start():
+    if running():
+        sys.exit("Already running. status / log / stop.")
+    os.makedirs(DIR, exist_ok=True)
+    out = open(os.path.join(DIR, "run.out"), "a")     # tracebacks; the log itself goes to run.log
+    p = subprocess.Popen([sys.executable, os.path.abspath(__file__), "run"], stdout=out, stderr=subprocess.STDOUT,
+                         stdin=subprocess.DEVNULL, start_new_session=True)
+    with open(PID, "w") as f:
+        f.write(str(p.pid))
+    print(f"Started (pid {p.pid}). It keeps going if you close SSH.\n  status: python3 {sys.argv[0]} status\n  stop:   python3 {sys.argv[0]} stop")
+
+
+def running():
+    try:
+        pid = int(open(PID).read())
+        os.kill(pid, 0)
+        return pid
+    except (OSError, ValueError):
+        return None
+
+
+def stop():
+    pid = running()
+    open(STOP, "w").close()
+    if not pid:
+        print("Not running.")
+        return
+    print("Stopping after the current sticker…")
+    for _ in range(30):
+        if not running():
+            break
+        time.sleep(1)
+    else:
+        os.killpg(pid, signal.SIGTERM)
+    print("Stopped. start picks up where it left off.")
+
+
+def status():
+    st = load_state()
+    total, nxt, added = st.get("total"), st.get("next", 0), st.get("added", 0)
+    failed = [k for k, v in st.get("results", {}).items() if v != "added"]
+    print(f"{'Running' if running() else 'Not running'} · viewer: {st.get('mode', 'not probed yet')}")
+    if total:
+        print(f"{nxt} of {total} gone through · {added} added · {len(failed)} didn't go in")
+    tail(8)
+
+
+def tail(n=30):
+    try:
+        print("".join(open(LOG).readlines()[-n:]), end="")
+    except OSError:
+        pass
+
+
+def main():
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "help"
+    if cmd == "setup":
+        setup(update="--update" in sys.argv)
+    elif cmd == "probe":
+        probe()
+    elif cmd == "run":
+        run()
+    elif cmd == "start":
+        start()
+    elif cmd == "stop":
+        stop()
+    elif cmd == "status":
+        status()
+    elif cmd == "log":
+        tail(60)
+    elif cmd == "retry":
+        st = load_state()
+        failed = sorted(int(k) for k, v in st.get("results", {}).items() if v != "added")
+        if not failed:
+            sys.exit("Nothing to retry.")
+        print(f"Retrying {len(failed)} stickers.")
+        run(only=failed)
+    else:
+        print(__doc__)
+
+
+if __name__ == "__main__":
+    main()

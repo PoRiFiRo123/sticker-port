@@ -12,6 +12,8 @@ final class Store {
     var toast: String?
     /// The pack just handed to WhatsApp; when the app comes back, the home screen offers the next one.
     var justSent: String?
+    /// The full-screen "add to the iPhone's sticker drawer" viewer, when open (see LiftView).
+    var lift: LiftSession?
     var demo = false
     private var work: Task<Result<ImportResult, Error>, Never>?
 

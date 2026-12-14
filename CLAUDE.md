@@ -10,11 +10,20 @@ Load the `sticker-port-dev` skill (`.claude/skills/sticker-port-dev/SKILL.md`) b
 - `apple/App/WhatsApp.swift` — the pasteboard + `whatsapp://stickerPack` hand-off (as in WhatsApp's official iOS sample).
 - `apple/App/Store.swift` — state, persistence (Application Support/Stickers/library.json), import job, sending.
 - Views: `StickersApp.swift` (root, tabs, file picker, Open in), `PacksViews.swift`, `SettingsView.swift`, `Thumbnail.swift`.
+- `apple/App/LiftRender.swift` + `LiftView.swift` — the iPhone sticker drawer route: each sticker rendered so iOS's
+  Add Sticker lifts it whole, shown full screen with VisionKit subject lifting ("va") or Quick Look ("ql");
+  deep link `stickerport://lift?i=<n>&mode=va|ql` (accessibility ids sp-state "ready <n>", sp-index "<n+1> of <total>",
+  sp-image, sp-next/back/close).
+- `pi/imessage.py` — runs on the Pi: idevice-tools (USB) installs the developer disk image, starts WebDriverAgent with
+  a localhost bridge, then per sticker opens the deep link, touches and holds sp-image and taps "Add Sticker".
+  State in ~/.sticker-port/state.json. `.github/workflows/pi-tools.yml` builds WDA.ipa + idevice-tools → `pi-tools` release.
 - `apple/App/Demo.swift` — made-up stickers for CI screenshots (`-StickersDemo YES -StickersState empty|importing|ready`).
 
 ## Rules
 - Look: same as Room Lights / Frame / Paisa Pulse — system grouped surfaces, Liquid Glass only for floating controls
   (behind `#available(iOS 26.0, *)`), one accent (default green), system tab bar.
-- **No extensions** (one free Apple ID app slot). Ask before adding one.
+- **No extensions** (one free Apple ID app slot). Ask before adding one. WebDriverAgent takes 2 more slots, only while
+  the Pi adds stickers.
+- Keep the sp-* accessibility ids and the deep link stable: pi/imessage.py depends on them.
 - Pack identifiers (`tech.nishitrk.stickers.s<N>` / `.a<N>`) must never change: WhatsApp uses them to update packs.
 - No Swift compiler in Claude's environment: push and read the CI run (REST: `gh api repos/PoRiFiRo123/sticker-port/actions/runs`).

@@ -9,8 +9,10 @@ struct StickersApp: App {
             RootView()
                 .environment(store)
                 .task { store.start() }
-                // "Open in Stickers" from Files, Google Drive or the share sheet
-                .onOpenURL { url in if url.isFileURL { store.importZip(url, scoped: true) } }
+                // "Open in Stickers" from Files, Google Drive or the share sheet; stickerport://lift?… from the Pi
+                .onOpenURL { url in
+                    if url.isFileURL { store.importZip(url, scoped: true) } else if url.scheme == "stickerport" { store.handleLink(url) }
+                }
         }
     }
 }
@@ -32,8 +34,19 @@ struct RootView: View {
                 Tab("Settings", systemImage: "gearshape.fill", value: AppTab.settings) { SettingsView(pick: { picking = true; tab = .packs }) }
             }
             .id(accent)
+            if let s = store.lift {
+                LiftView(session: s).transition(.opacity).zIndex(1)
+            }
         }
+        .animation(.easeOut(duration: 0.2), value: store.lift == nil)
         .tint(Theme.on)
+        .task {
+            // CI screenshots: -StickersLift <n>
+            if let n = Store.arg("-StickersLift").flatMap(Int.init) {
+                try? await Task.sleep(nanoseconds: 600_000_000)
+                store.openLift(at: n)
+            }
+        }
         .preferredColorScheme(theme == "light" ? .light : theme == "dark" ? .dark : nil)
         .fileImporter(isPresented: $picking, allowedContentTypes: [.zip]) { result in
             switch result {

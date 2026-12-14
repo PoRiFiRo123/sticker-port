@@ -138,3 +138,78 @@ final class ConvertTests: XCTestCase {
         XCTAssertEqual(stickers?.first?["image_data"] as? String, Data([2]).base64EncodedString())
     }
 }
+
+final class LiftRenderTests: XCTestCase {
+    func testDistanceField() {
+        // one row: solid at 0 and 6
+        let d = LiftRender.distanceToSolid([true, false, false, false, false, false, true], w: 7, h: 1)
+        XCTAssertEqual(d, [0, 1, 2, 3, 2, 1, 0])
+        let grid = LiftRender.distanceToSolid([false, false, false, false, true, false, false, false, false], w: 3, h: 3)
+        XCTAssertEqual(grid[0], 2.0.squareRoot(), accuracy: 1e-9)
+        XCTAssertEqual(grid[1], 1, accuracy: 1e-9)
+    }
+
+    func testPieces() {
+        var m = [Bool](repeating: false, count: 100)
+        for i in [0, 1, 10, 11] { m[i] = true }         // a 2×2 block top-left
+        for i in [88, 89, 98, 99] { m[i] = true }       // and bottom-right
+        XCTAssertEqual(Mask.pieces(m, w: 10, h: 10), 2)
+        XCTAssertEqual(Mask.bounds(m, w: 10, h: 10), Mask.Bounds(minX: 0, minY: 0, maxX: 10, maxY: 10))
+    }
+
+    /// A character and a caption 40 px apart become one shape, the canvas centre is on the sticker, not the background.
+    func testCaptionAndFigureBecomeOnePiece() throws {
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = 1
+        fmt.opaque = false
+        let png = UIGraphicsImageRenderer(size: CGSize(width: 512, height: 512), format: fmt).image { _ in
+            UIColor.systemOrange.setFill()
+            UIBezierPath(ovalIn: CGRect(x: 156, y: 40, width: 200, height: 200)).fill()   // the figure
+            UIColor.systemBlue.setFill()
+            UIBezierPath(rect: CGRect(x: 96, y: 280, width: 320, height: 60)).fill()      // the caption, 40 px below
+        }.pngData()!
+        let r = try XCTUnwrap(LiftRender.render(png))
+        XCTAssertEqual(r.pieces, 1)
+        XCTAssertGreaterThan(r.radius, LiftRender.borderRadii[0])
+        XCTAssertEqual(r.image.size, CGSize(width: LiftRender.canvas, height: LiftRender.canvas))
+        let centre = try XCTUnwrap(pixel(r.image, x: LiftRender.canvas / 2, y: LiftRender.canvas / 2))
+        let bg = LiftRender.background.cgColor.components!
+        let isBackground = abs(Double(centre.0) / 255 - bg[0]) < 0.03 && abs(Double(centre.1) / 255 - bg[1]) < 0.03
+        XCTAssertFalse(isBackground, "the centre should be on the sticker")
+    }
+
+    func testEmptyImageIsNil() {
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = 1
+        fmt.opaque = false
+        let png = UIGraphicsImageRenderer(size: CGSize(width: 64, height: 64), format: fmt).image { _ in }.pngData()!
+        XCTAssertNil(LiftRender.render(png))
+    }
+
+    private func pixel(_ image: UIImage, x: Int, y: Int) -> (UInt8, UInt8, UInt8)? {
+        guard let cg = image.cgImage else { return nil }
+        var p = [UInt8](repeating: 0, count: 4)
+        let ok = p.withUnsafeMutableBytes { buf -> Bool in
+            guard let ctx = CGContext(data: buf.baseAddress, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            else { return false }
+            // put pixel (x, y) (top-left origin) at the context's single pixel
+            ctx.draw(cg, in: CGRect(x: -x, y: -(cg.height - 1 - y), width: cg.width, height: cg.height))
+            return true
+        }
+        return ok ? (p[0], p[1], p[2]) : nil
+    }
+}
+
+final class LiftLinkTests: XCTestCase {
+    @MainActor func testLinkPicksIndexAndMode() {
+        let store = Store()
+        store.library.packs = Packer.plan(existing: [], newStatic: (0..<40).map { "s\($0)" }, newAnimated: [])
+        store.handleLink(URL(string: "stickerport://lift?i=12&mode=ql")!)
+        XCTAssertEqual(store.lift, LiftSession(index: 12, mode: "ql"))
+        store.handleLink(URL(string: "stickerport://lift?i=999")!)
+        XCTAssertEqual(store.lift, LiftSession(index: 39, mode: "va"), "clamped to the last sticker, va by default")
+        store.handleLink(URL(string: "stickerport://lift?close=1")!)
+        XCTAssertNil(store.lift)
+    }
+}

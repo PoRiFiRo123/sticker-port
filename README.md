@@ -23,6 +23,28 @@ it does the rest and hands the stickers to WhatsApp as packs.
 - Packs them 30 at a time, still and animated apart (WhatsApp doesn't allow mixing), at least 3 per pack.
 - Importing another zip later tops up the last pack (it's offered again as an update) and adds new packs.
 
+## iPhone sticker drawer (iMessage, emoji keyboard, Markup)
+
+iOS has no way for an app to add stickers to its own drawer; the only way in is **Add Sticker**, which appears when you
+touch and hold the subject of a picture. So the app shows each sticker prepared for that (white die-cut border so a
+caption and figure lift as one shape, on a flat dark background, centred on the sticker) and your Pi does the tapping
+with WebDriverAgent, the way Apple's UI tests drive an iPhone:
+
+1. Free 3 app slots (Sticker Port + 2 for WebDriverAgent). Plug the iPhone into the Pi with a cable, unlock it, open
+   Sticker Port. (XCTest on iOS 17+ only runs over USB; the cable also keeps it charged.)
+2. On the Pi (needs [pi-sideload](https://github.com/PoRiFiRo123/pi-sideload) set up, which signs WebDriverAgent):
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/PoRiFiRo123/sticker-port/main/pi/imessage.sh | bash -s setup   # usbmuxd, tools, disk image, WebDriverAgent
+   curl -fsSL https://raw.githubusercontent.com/PoRiFiRo123/sticker-port/main/pi/imessage.sh | bash -s probe   # one sticker: finds the viewer that shows Add Sticker
+   curl -fsSL https://raw.githubusercontent.com/PoRiFiRo123/sticker-port/main/pi/imessage.sh | bash -s start   # all of them, in the background (~5 s each)
+   ```
+   `status`, `stop`, `log`, `retry` (the ones that didn't go in). It resumes where it stopped.
+3. When it's done, delete Sticker Port and WebDriverAgent. The stickers stay in the drawer and sync through iCloud.
+
+Animated stickers go in as stills (iOS only animates stickers made from Live Photos). You can also go through them by
+hand: Packs › iPhone sticker drawer › Open. Tools for the Pi (WDA.ipa, idevice-tools) come from the `pi-tools`
+pre-release, built by `.github/workflows/pi-tools.yml` (versions in `pi/versions.env`).
+
 ## Limits
 
 - Apps can't add favourites in WhatsApp; that's done by hand (tap a sticker › Add to Favourites).

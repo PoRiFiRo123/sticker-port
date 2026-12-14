@@ -5,3 +5,10 @@
   "Add next pack" to WhatsApp, pack pages, import report, settings (theme, accent, pack name, publisher, emoji).
 - Sent note now sits in a glass capsule so it reads over the grid.
 - Grey grouped background behind every screen, so cards stand out in light mode.
+
+## 1.1 (14 Dec 2026)
+- iPhone sticker drawer: Packs › iPhone sticker drawer. Each sticker is rendered so iOS's Add Sticker lifts it whole
+  (die-cut border joins captions and figures, flat background, centred), in a full-screen viewer with Apple's subject
+  lifting or Quick Look. Deep link stickerport://lift?i=<n>&mode=va|ql.
+- pi/imessage.py + pi-tools workflow: the Pi adds every sticker through WebDriverAgent over USB (setup, probe,
+  start/stop/status, retry), resumable, with Telegram/Discord messages from pi-sideload's settings.

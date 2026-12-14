@@ -1,0 +1,102 @@
+name: Pi tools (WebDriverAgent + idevice-tools)
+
+# What the Pi needs to add stickers to the iPhone's own sticker drawer (pi/imessage.py):
+#   - WDA.ipa: Appium's WebDriverAgent test runner, unsigned. pi-sideload signs it with the free Apple ID.
+#       * bundle IDs renamed so isideload accepts it: the runner is <WDA_BUNDLE_ID>.xctrunner and its test bundle
+#         <WDA_BUNDLE_ID>.xctrunner.xctest (isideload wants every plug-in's ID to start with the app's ID),
+#       * Xcode's XCTest frameworks removed: on iOS 17+ the launcher loads the phone's own from the developer disk image.
+#   - idevice-tools-linux-arm64: the CLI from jkcoxson/idevice (the library pi-sideload uses) — XCTest launcher with a
+#     localhost bridge to WebDriverAgent, developer disk image install (cryptexd), USB pairing, app list.
+# Both go to the "pi-tools" pre-release (assets replaced each run; never marked latest, so app builds stay "latest").
+# Versions live in pi/versions.env; this runs when that file or this workflow changes, or by hand.
+
+on:
+  push:
+    branches: [main]
+    paths: ['pi/versions.env', '.github/workflows/pi-tools.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: pi-tools
+  cancel-in-progress: false
+
+jobs:
+  wda:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: grep -E '^[A-Z_]+=' pi/versions.env >> "$GITHUB_ENV"
+      - name: Get WebDriverAgent
+        run: |
+          git clone --depth 1 --branch "$WDA_REF" https://github.com/appium/WebDriverAgent wda-src \
+            || git clone --depth 1 https://github.com/appium/WebDriverAgent wda-src
+          git -C wda-src log -1 --format='WebDriverAgent %h %cd %s'
+      - name: Build for testing (generic iOS, unsigned)
+        run: |
+          set -o pipefail
+          cd wda-src
+          xcodebuild build-for-testing -project WebDriverAgent.xcodeproj -scheme WebDriverAgentRunner \
+            -destination 'generic/platform=iOS' -derivedDataPath ../wda-build CODE_SIGNING_ALLOWED=NO \
+            | tee ../wda-build.log | grep -E "error:|\*\* (TEST BUILD|BUILD)" || true
+          test -d ../wda-build/Build/Products/Debug-iphoneos/WebDriverAgentRunner-Runner.app \
+            || { grep -n -B2 -A6 "error:" ../wda-build.log | head -80; exit 1; }
+      - name: Package WDA.ipa
+        run: |
+          APP=wda-build/Build/Products/Debug-iphoneos/WebDriverAgentRunner-Runner.app
+          echo "Frameworks before:"; ls "$APP/Frameworks"
+          rm -rf "$APP"/Frameworks/XC*.framework "$APP"/Frameworks/Testing.framework "$APP"/Frameworks/libXCTestSwiftSupport.dylib
+          echo "Frameworks kept:"; ls "$APP/Frameworks"; ls "$APP/PlugIns"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $WDA_BUNDLE_ID.xctrunner" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $WDA_BUNDLE_ID.xctrunner.xctest" "$APP/PlugIns/WebDriverAgentRunner.xctest/Info.plist"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName WebDriverAgent" "$APP/Info.plist" 2>/dev/null \
+            || /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string WebDriverAgent" "$APP/Info.plist"
+          plutil -p "$APP/Info.plist" | grep -E '"CFBundle(Identifier|Executable|DisplayName)"'
+          plutil -p "$APP/PlugIns/WebDriverAgentRunner.xctest/Info.plist" | grep -E '"CFBundle(Identifier|Executable)"'
+          mkdir -p Payload && cp -R "$APP" Payload/ && zip -qry WDA.ipa Payload && ls -la WDA.ipa
+      - uses: actions/upload-artifact@v4
+        with: { name: wda, path: WDA.ipa, retention-days: 14 }
+
+  idevice:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: grep -E '^[A-Z_]+=' pi/versions.env >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Get idevice
+        run: |
+          git clone https://github.com/jkcoxson/idevice idevice-src
+          git -C idevice-src checkout "$IDEVICE_REF"
+          git -C idevice-src log -1 --format='idevice %h %cd %s'
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: 'idevice-src -> target' }
+      - name: Build idevice-tools (linux arm64, for the Pi)
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq cmake clang pkg-config >/dev/null
+          cd idevice-src
+          cargo build --release --bin idevice-tools
+          cp target/release/idevice-tools ../idevice-tools-linux-arm64
+          cd .. && file idevice-tools-linux-arm64 && (./idevice-tools-linux-arm64 --help 2>&1 | head -30 || true)
+      - uses: actions/upload-artifact@v4
+        with: { name: idevice, path: idevice-tools-linux-arm64, retention-days: 14 }
+
+  publish:
+    needs: [wda, idevice]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { merge-multiple: true }
+      - name: Publish to the pi-tools pre-release
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          ls -la WDA.ipa idevice-tools-linux-arm64
+          gh release view pi-tools >/dev/null 2>&1 || gh release create pi-tools --prerelease --latest=false \
+            --title "Pi tools (WebDriverAgent + idevice-tools)" \
+            --notes "For pi/imessage.py: adds your stickers to the iPhone's own sticker drawer. Rebuilt by .github/workflows/pi-tools.yml; versions in pi/versions.env."
+          cp pi/versions.env versions.env
+          gh release upload pi-tools WDA.ipa idevice-tools-linux-arm64 versions.env --clobber

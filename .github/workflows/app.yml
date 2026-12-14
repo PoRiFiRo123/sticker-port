@@ -112,6 +112,8 @@ jobs:
             shot pack -StickersState ready -StickersOpenPack 12
             shot report -StickersState ready -StickersReport YES
             shot settings -StickersState ready -StickersTab settings
+            shot lift -StickersState ready -StickersLift 3
+            shot lifthelp -StickersState ready -StickersLiftHelp YES
           done
       - name: Publish screenshots to the ci-screenshots branch
         if: env.SHOTS == 'true'
