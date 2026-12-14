@@ -4,7 +4,11 @@ name: Pi tools (WebDriverAgent + idevice-tools)
 #   - WDA.ipa: Appium's WebDriverAgent test runner, unsigned. pi-sideload signs it with the free Apple ID.
 #       * bundle IDs renamed so isideload accepts it: the runner is <WDA_BUNDLE_ID>.xctrunner and its test bundle
 #         <WDA_BUNDLE_ID>.xctrunner.xctest (isideload wants every plug-in's ID to start with the app's ID),
-#       * Xcode's XCTest frameworks removed: on iOS 17+ the launcher loads the phone's own from the developer disk image.
+#       * Xcode's XC*.framework copies removed: on iOS 17+ the phone's own come from the developer disk image.
+#         libXCTestSwiftSupport.dylib and Testing.framework stay: the test bundle links libXCTestSwiftSupport, and its
+#         search paths reach only the app and the disk image's framework folders, so without the app's copy iOS can't
+#         load the test bundle (WebDriverAgent "failed to bootstrap"). Its search paths get the disk image's usr/lib
+#         put first, so the phone's own copy wins when there is one.
 #   - idevice-tools-linux-arm64 (64-bit Pi OS, glibc 2.35+): the CLI from jkcoxson/idevice (the library pi-sideload uses) — XCTest launcher with a
 #     localhost bridge to WebDriverAgent, developer disk image install (cryptexd), USB pairing, app list.
 # Both go to the "pi-tools" pre-release (assets replaced each run; never marked latest, so app builds stay "latest").
@@ -48,8 +52,26 @@ jobs:
         run: |
           APP=wda-build/Build/Products/Debug-iphoneos/WebDriverAgentRunner-Runner.app
           echo "Frameworks before:"; ls "$APP/Frameworks"
-          rm -rf "$APP"/Frameworks/XC*.framework "$APP"/Frameworks/Testing.framework "$APP"/Frameworks/libXCTestSwiftSupport.dylib "$APP"/PlugIns/*.dSYM
+          rm -rf "$APP"/Frameworks/XC*.framework "$APP"/PlugIns/*.dSYM
           echo "Frameworks kept:"; ls "$APP/Frameworks"; ls "$APP/PlugIns"
+          XCT="$APP/PlugIns/WebDriverAgentRunner.xctest/WebDriverAgentRunner"
+          echo "The test bundle links:"; otool -L "$XCT" | tail -n +2
+          for lib in $(otool -L "$XCT" | awk '/@rpath\// {print $1}'); do
+            leaf="${lib#@rpath/}"
+            ls "$APP/Frameworks/$leaf" "$APP/PlugIns/WebDriverAgentRunner.xctest/Frameworks/$leaf" 2>/dev/null | head -1 | grep -q . \
+              || [[ "$leaf" == XC* ]] || { echo "::error::$lib isn't in the app and isn't on the phone"; exit 1; }
+          done
+          # the phone's own libXCTestSwiftSupport (disk image, usr/lib) first, the copy in the app after
+          cp "$XCT" xct.tmp
+          if install_name_tool -rpath @loader_path/Frameworks /System/Developer/usr/lib xct.tmp \
+             && install_name_tool -add_rpath @loader_path/Frameworks xct.tmp; then
+            mv xct.tmp "$XCT"
+            codesign --force --sign - "$XCT" || echo "::warning::ad-hoc re-sign failed (pi-sideload signs it anyway)"
+          else
+            rm -f xct.tmp; echo "::warning::search paths unchanged: the test bundle uses the copy in the app"
+          fi
+          echo "Test bundle search paths:"; otool -l "$XCT" | awk '/LC_RPATH/ {getline; getline; print "  " $2}'
+          echo "libXCTestSwiftSupport links:"; otool -L "$APP/Frameworks/libXCTestSwiftSupport.dylib" | tail -n +2
           /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $WDA_BUNDLE_ID.xctrunner" "$APP/Info.plist"
           /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $WDA_BUNDLE_ID.xctrunner.xctest" "$APP/PlugIns/WebDriverAgentRunner.xctest/Info.plist"
           /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName WebDriverAgent" "$APP/Info.plist" 2>/dev/null \

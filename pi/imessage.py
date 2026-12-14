@@ -20,7 +20,7 @@ with a cable to the iPhone does the tapping.
     python3 imessage.py status    how far it's got        stop    stops after the current sticker
     python3 imessage.py run       same as start, in the foreground        log    the last lines of the log
     python3 imessage.py retry     tries the ones that didn't go in again (retry ql: in the Quick Look viewer instead)
-    python3 imessage.py diagnose  starts WebDriverAgent once while recording the iPhone's log; keeps the lines about why
+    python3 imessage.py diagnose  starts WebDriverAgent once and shows what the iPhone's log says about it
     python3 imessage.py whatsapp  adds every pack to WhatsApp (opens each, taps Add to WhatsApp), in the background
                                   (whatsapp retry: the packs that didn't go in; run-whatsapp: in the foreground)
 
@@ -388,7 +388,8 @@ def install_over_wifi(what):
             time.sleep(wait)
             continue
         sys.exit(f"{name} didn't install: {install_hint(out)}")
-    say(f"{name} is on the iPhone." + (" Now plug the iPhone into the other Pi and run setup there." if what == "wda" else ""))
+    say(f"{name} is on the iPhone." + (" Now, on the Pi with the cable: setup (first time only), then whatsapp."
+                                        if what == "wda" else ""))
     if what == "wda":
         print("Its icon closes straight away if you tap it. That's normal: it's a test runner, and only the Pi can start it.")
 
@@ -413,14 +414,104 @@ class WDAError(Exception):
     pass
 
 
+LOG_ENTRY = re.compile(r"^\w{3}\s+\d+\s+(\d\d:\d\d:\d\d)\s+.*?\s(\S+?)\[\d+\]\s*<(\w+)>:\s?(.*)$")
+WDA_WHY = re.compile(r"Failed to load|Library not loaded|Symbol not found|couldn.t be loaded|dlopen|no suitable image|"
+                     r"code ?signature|not valid for use|untrusted|not trusted|provisioning|entitlement|denied|"
+                     r"bootstrap|Reason:", re.I)
+
+
+def phone_log_entries(path):
+    """The iPhone's log as written by idevice-tools syslog_relay: (time, process, level, message), wrapped lines joined."""
+    entries = []
+    try:
+        text = open(path, errors="replace").read()
+    except OSError:
+        return entries
+    for line in text.replace("\x00", "").splitlines():
+        m = LOG_ENTRY.match(line.strip())
+        if m:
+            entries.append(list(m.groups()))
+        elif entries and line.strip():
+            entries[-1][3] += " " + line.strip()
+    return [tuple(e) for e in entries]
+
+
+def short_paths(text):
+    return re.sub(r"(file://)?/(private/)?var/containers/Bundle/Application/[0-9A-Fa-f-]+/", "…/", text)
+
+
+def wda_reasons(entries):
+    """The iPhone's log entries about WebDriverAgent not starting: the telling ones first, each once."""
+    found, seen = [], set()
+    for t, proc, level, msg in entries:
+        ours = re.search(r"WebDriverAgent|XCTRunner|testmanagerd", proc, re.I) or \
+            re.search(r"WebDriverAgent|XCTRunner|\.xctest|nishitrk\.wda", msg, re.I)
+        if not ours or re.search(r"success", msg, re.I):
+            continue
+        score = 2 if WDA_WHY.search(msg) else 1 if level in ("Error", "Fault") else 0
+        key = re.sub(r"[0-9A-Fa-f-]{8,}|\d+", "#", msg)[:200]
+        if score and key not in seen:
+            seen.add(key)
+            found.append((score, t, proc.split("(")[0], short_paths(" ".join(msg.split()))))
+    found.sort(key=lambda r: -r[0])
+    return found
+
+
+def gist(msg, n=300):
+    """The telling part of a long log message (dlopen's reason sits at the end)."""
+    m = re.search(r"Library not loaded|Symbol not found|code ?signature|not valid for use|Reason:", msg)
+    return ("…" + msg[m.start():m.start() + n]) if m and m.start() > 60 else msg[:n]
+
+
+def explain_wda_failure(said, reasons):
+    """One line for the user: what the launcher said, what the iPhone said, and what to do."""
+    why = next((r[3] for r in reasons if r[0] == 2), "")
+    lib = re.search(r"(Library not loaded|Symbol not found): (\S+)", " ".join(r[3] for r in reasons))
+    if lib:
+        return (f"iOS couldn't load WebDriverAgent's test code: {lib.group(1)}: {lib.group(2).rstrip('.,')}. That's the "
+                f"WebDriverAgent build, not your iPhone settings.")
+    if re.search(r"code ?signature|not valid for use|untrusted|not trusted|provisioning|entitlement", why, re.I):
+        return f"iOS wouldn't start WebDriverAgent. iPhone says: {gist(why)} — {TRUST_HELP}"
+    if why:
+        return f"iOS wouldn't start WebDriverAgent. iPhone says: {gist(why)}"
+    if said:
+        return (f"iOS wouldn't start WebDriverAgent ({said.split('Error:')[-1].strip()[:160]}). Nothing about it in the "
+                f"iPhone's log. Run: {CLI} diagnose")
+    return ("WebDriverAgent didn't start. Keep the iPhone unlocked; check Settings › Developer › Enable UI Automation "
+            "is on.")
+
+
 class Bridge:
     """idevice-tools xctest --bridge: starts WebDriverAgent on the iPhone and forwards its HTTP port to localhost."""
 
     def __init__(self, runner):
         self.runner, self.proc, self.url = runner, None, None
+        self.relay, self.phone_log, self.lines = None, os.path.join(DIR, "wda-start.log"), []
+
+    def _record_phone_log(self):
+        """The iPhone's log while WebDriverAgent starts: when iOS refuses it, the reason is only in there."""
+        os.makedirs(DIR, exist_ok=True)
+        try:
+            out = open(self.phone_log, "w")
+            self.relay = subprocess.Popen([BIN, "syslog_relay"], stdout=out, stderr=subprocess.STDOUT,
+                                          stdin=subprocess.DEVNULL, start_new_session=True)
+            out.close()
+            time.sleep(1)
+        except OSError:
+            self.relay = None
+
+    def _stop_phone_log(self):
+        if self.relay and self.relay.poll() is None:
+            try:
+                os.killpg(self.relay.pid, signal.SIGTERM)
+                self.relay.wait(5)
+            except (OSError, subprocess.TimeoutExpired):
+                self.relay.kill()
+        self.relay = None
 
     def start(self, timeout=150):
         self.stop()
+        self._record_phone_log()
         log(f"starting WebDriverAgent ({self.runner})")
         self.proc = subprocess.Popen([BIN, "xctest", "--bridge", "--wda-timeout", "120", self.runner],
                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
@@ -445,12 +536,19 @@ class Bridge:
         threading.Thread(target=pump, daemon=True).start()
         found.wait(timeout)
         if not self.url:
+            time.sleep(3)                                   # the iPhone's last log lines
             self.stop()
+            self._stop_phone_log()
             said = next((l for l in self.lines if "Error" in l or "error" in l), "")
-            if "bootstrap" in said or "untrusted" in said or "103" in said:
-                raise WDAError(f"iOS wouldn't start WebDriverAgent ({said.split('Error:')[-1].strip()[:160]}). {TRUST_HELP}")
-            raise WDAError("WebDriverAgent didn't start" + (f" ({said[:160]})" if said else "") + ". Keep the iPhone "
-                           "unlocked; check Settings › Developer › Enable UI Automation is on.")
+            reasons = wda_reasons(phone_log_entries(self.phone_log))
+            for r in reasons[:6]:
+                log(f"  iphone: {r[1]} {r[2]}: {r[3][:500]}")
+            raise WDAError(" ".join(explain_wda_failure(said, reasons).split()))
+        self._stop_phone_log()
+        try:
+            os.remove(self.phone_log)
+        except OSError:
+            pass
         log(f"WebDriverAgent at {self.url}")
         return self.url
 
@@ -937,49 +1035,34 @@ def run_whatsapp(only=None):
 
 
 def diagnose():
-    """Starts WebDriverAgent once while recording the iPhone's system log, and keeps the lines that say why it failed."""
+    """Starts WebDriverAgent once and shows what the iPhone's log says about it; keeps copies in diag-<time>/."""
     check_os()
     runner = find_app(WDA_PREFIX)
     if not runner:
         sys.exit("WebDriverAgent isn't on the iPhone (install-wda on Frame).")
+    say("Starting WebDriverAgent once while reading the iPhone's log (up to a minute)…")
+    bridge, err = Bridge(runner), ""
+    try:
+        bridge.start(timeout=90)
+    except WDAError as e:
+        err = str(e)
+    if not err:
+        bridge.stop()
+        print(f"WebDriverAgent starts fine. Next: {CLI} whatsapp")
+        return
     folder = os.path.join(DIR, "diag-" + time.strftime("%Y%m%d-%H%M%S"))
     os.makedirs(folder)
-    logpath = os.path.join(folder, "iphone.log")
-    say("Recording the iPhone's log while WebDriverAgent starts (about 30 s)…")
-    err, bridge = "", Bridge(runner)
-    with open(logpath, "w") as lf:
-        relay = subprocess.Popen([BIN, "syslog_relay"], stdout=lf, stderr=subprocess.STDOUT,
-                                 stdin=subprocess.DEVNULL, start_new_session=True)
-        time.sleep(3)
-        try:
-            bridge.start(timeout=60)
-            print("WebDriverAgent started fine this time.")
-        except WDAError as e:
-            err = str(e)
-        finally:
-            time.sleep(5)
-            bridge.stop()
-            try:
-                os.killpg(relay.pid, signal.SIGTERM)
-            except OSError:
-                pass
-    with open(os.path.join(folder, "xctest.txt"), "w") as f:
-        f.write("\n".join(getattr(bridge, "lines", [])) + ("\n\n" + err if err else "") + "\n")
-    keys = re.compile(r"XCTRunner|WebDriverAgent|testmanagerd|xctest|bootstrap|amfid|AppleMobileFileIntegrity|dyld|"
-                      r"code signature|codesign|Sandbox|XCTest|DTServiceHub|runningboard.*(wda|Runner)", re.I)
-    try:
-        lines = open(logpath, errors="replace").read().splitlines()
-    except OSError:
-        lines = []
-    hits = [l for l in lines if keys.search(l)]
-    with open(os.path.join(folder, "relevant.txt"), "w") as f:
-        f.write("\n".join(hits) + "\n")
-    say(f"{len(hits)} relevant lines (of {len(lines)}). The last ones:")
-    for l in hits[-45:]:
-        print("  " + l[:300])
-    print(f"\nSaved in {folder}  (relevant.txt is the one to send)")
-    if err:
-        print("\nWebDriverAgent: " + err[:300])
+    if os.path.exists(bridge.phone_log):
+        shutil.copy(bridge.phone_log, os.path.join(folder, "iphone.log"))
+    reasons = wda_reasons(phone_log_entries(bridge.phone_log))
+    with open(os.path.join(folder, "why.txt"), "w") as f:
+        f.write("\n".join(bridge.lines) + "\n\n" + "\n".join(f"{t} {p}: {m}" for _, t, p, m in reasons) + "\n")
+    say("What the iPhone said:")
+    for _, t, proc, msg in reasons[:8]:
+        print(f"  {t} {proc}: {gist(msg, 260)}")
+    if not reasons:
+        print("  nothing about WebDriverAgent. Is the iPhone unlocked and plugged into this Pi?")
+    print(f"\n{err}\n\nSaved in {folder}")
 
 
 def start(cmd="run"):
