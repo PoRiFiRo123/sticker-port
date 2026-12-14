@@ -74,7 +74,8 @@ jobs:
           git -C idevice-src checkout "$IDEVICE_REF"
           git -C idevice-src log -1 --format='idevice %h %cd %s'
       - uses: Swatinem/rust-cache@v2
-        with: { workspaces: 'idevice-src -> target' }
+        # own key: objects built on 24.04 use glibc 2.38 symbols and won't link here
+        with: { workspaces: 'idevice-src -> target', key: jammy-glibc-2.35 }
       - name: Build idevice-tools (linux arm64, for the Pi)
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq cmake clang pkg-config >/dev/null
