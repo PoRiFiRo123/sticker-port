@@ -189,6 +189,7 @@ struct LibraryView: View {
             ProgressView(value: Double(sent), total: Double(max(packs, 1))).tint(Theme.on)
             Text(sent == packs ? "All \(packs) packs are in WhatsApp" : "\(sent) of \(packs) packs added to WhatsApp")
                 .font(.subheadline).foregroundStyle(Theme.text2)
+                .accessibilityIdentifier("sp-packs")
         }
         .card(18)
     }
@@ -196,20 +197,40 @@ struct LibraryView: View {
     @ViewBuilder private var nextBar: some View {
         if let next = store.nextPack {
             VStack(spacing: 6) {
-                if let j = store.justSent, let done = store.packs.first(where: { $0.id == j }) {
+                if store.chain {
+                    HStack(spacing: 10) {
+                        Image(systemName: "arrow.triangle.2.circlepath").foregroundStyle(Theme.on)
+                        Text("Adding all. In WhatsApp tap Add to WhatsApp, then ◀ Stickers at the top left: the next pack opens by itself.")
+                            .font(.footnote.weight(.semibold)).multilineTextAlignment(.leading)
+                        Button("Stop") { store.stopChain() }.font(.footnote.weight(.bold)).accessibilityIdentifier("sp-stop-all")
+                    }
+                    .padding(.horizontal, 14).padding(.vertical, 10).glass(20)
+                } else if let j = store.justSent, let done = store.packs.first(where: { $0.id == j }) {
                     Text("Sent \(done.name(prefix: store.prefix)). Tap Add in WhatsApp, then come back.")
                         .font(.footnote.weight(.semibold)).multilineTextAlignment(.center)
                         .padding(.horizontal, 14).padding(.vertical, 8).glassCapsule()
                 }
-                Button { store.send(next) } label: {
-                    VStack(spacing: 1) {
-                        Label("Add \(next.name(prefix: store.prefix))", systemImage: "arrow.up.forward.app.fill").font(.headline)
-                        Text("\(next.stickers.count) \(next.animated ? "animated " : "")stickers\(next.sentVersion != nil ? " · updated" : "")")
-                            .font(.caption).opacity(0.8)
+                HStack(spacing: 8) {
+                    Button { store.send(next) } label: {
+                        VStack(spacing: 1) {
+                            Label("Add \(next.name(prefix: store.prefix))", systemImage: "arrow.up.forward.app.fill").font(.headline)
+                            Text("\(next.stickers.count) \(next.animated ? "animated " : "")stickers\(next.sentVersion != nil ? " · updated" : "")")
+                                .font(.caption).opacity(0.8)
+                        }
+                        .frame(maxWidth: .infinity).padding(.vertical, 4)
                     }
-                    .frame(maxWidth: .infinity).padding(.vertical, 4)
+                    .glassButton(prominent: true).controlSize(.large)
+                    if !store.chain {
+                        Button { store.startChain() } label: {
+                            VStack(spacing: 2) {
+                                Image(systemName: "forward.fill").font(.headline)
+                                Text("Add all").font(.caption2.weight(.semibold))
+                            }
+                            .padding(.vertical, 4).padding(.horizontal, 2)
+                        }
+                        .glassButton().controlSize(.large).accessibilityIdentifier("sp-add-all")
+                    }
                 }
-                .glassButton(prominent: true).controlSize(.large)
             }
         } else if !store.packs.isEmpty {
             Label("Everything's in WhatsApp. You can delete this app; the stickers stay.", systemImage: "checkmark.seal.fill")

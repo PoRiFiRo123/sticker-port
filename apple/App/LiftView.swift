@@ -21,10 +21,24 @@ extension Store {
     var liftOrder: [String] { library.packs.flatMap(\.stickers) }
 
     /// stickerport://lift?i=12&mode=va  (also: stickerport://lift?close=1)
+    /// stickerport://whatsapp?pack=3      sends pack 3 (0-based, Packs order) to WhatsApp; ?pack omitted: just shows Packs
     func handleLink(_ url: URL) {
         let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         func value(_ name: String) -> String? { items.first { $0.name == name }?.value }
         Self.dismissPresented()
+        if url.host == "whatsapp" {
+            lift = nil
+            chain = false
+            selectTab = .packs
+            if let k = Int(value("pack") ?? ""), packs.indices.contains(k) {
+                let pack = packs[k]
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 500_000_000)   // let the app finish coming to the front
+                    self.send(pack)
+                }
+            }
+            return
+        }
         if value("close") != nil { lift = nil; return }
         let total = liftOrder.count
         guard total > 0 else { error = "Import your stickers first."; return }

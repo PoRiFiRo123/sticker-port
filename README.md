@@ -23,6 +23,17 @@ it does the rest and hands the stickers to WhatsApp as packs.
 - Packs them 30 at a time, still and animated apart (WhatsApp doesn't allow mixing), at least 3 per pack.
 - Importing another zip later tops up the last pack (it's offered again as an update) and adds new packs.
 
+## All packs into WhatsApp
+
+WhatsApp takes one pack per hand-off, so there's no single "add everything". Two ways to not do 135 by hand:
+
+- **Add all** (next to the Add button): each time you come back from WhatsApp (tap Add to WhatsApp, then ◀ Stickers
+  at the top left), the next pack opens by itself. Stop ends it.
+- **The Pi does it** (same setup as below, iPhone on its USB): `… | bash -s whatsapp` opens each pack, taps
+  Allow Paste if iOS asks, and taps Add to WhatsApp — about 5 s a pack. `status`, `stop`, `whatsapp retry`.
+
+Tip: Settings › Apps › WhatsApp › Paste from Other Apps › Allow saves a tap per pack.
+
 ## iPhone sticker drawer (iMessage, emoji keyboard, Markup)
 
 iOS has no way for an app to add stickers to its own drawer; the only way in is **Add Sticker**, which appears when you

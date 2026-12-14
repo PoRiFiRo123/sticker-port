@@ -23,6 +23,8 @@ struct RootView: View {
     @Environment(Store.self) private var store
     @State private var tab: AppTab = AppTab(rawValue: Store.arg("-StickersTab") ?? "") ?? .packs
     @State private var picking = false
+    @Environment(\.scenePhase) private var phase
+    @State private var pendingChain: Task<Void, Never>?
     @AppStorage("stickers.theme") private var theme = "system"
     @AppStorage("stickers.accent") private var accent = "green"
 
@@ -39,9 +41,23 @@ struct RootView: View {
             }
         }
         .animation(.easeOut(duration: 0.2), value: store.lift == nil)
+        .onChange(of: store.selectTab) { _, wanted in
+            if let wanted { tab = wanted; store.selectTab = nil }
+        }
+        // "Add all": back from WhatsApp → the next pack goes over by itself
+        .onChange(of: phase) { _, now in
+            guard now == .active, store.chain else { return }
+            pendingChain?.cancel()
+            pendingChain = Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 900_000_000)
+                guard !Task.isCancelled, phase == .active else { return }
+                store.continueChain()
+            }
+        }
         .tint(Theme.on)
         .task {
             // CI screenshots: -StickersLift <n>
+            if store.demo, Store.arg("-StickersChain") == "YES" { store.chain = true }
             if let n = Store.arg("-StickersLift").flatMap(Int.init) {
                 try? await Task.sleep(nanoseconds: 600_000_000)
                 store.openLift(at: n)

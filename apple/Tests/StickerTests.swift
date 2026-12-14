@@ -212,4 +212,15 @@ final class LiftLinkTests: XCTestCase {
         store.handleLink(URL(string: "stickerport://lift?close=1")!)
         XCTAssertNil(store.lift)
     }
+
+    @MainActor func testWhatsAppLinkShowsPacksAndStopsAddAll() {
+        let store = Store()
+        store.library.packs = Packer.plan(existing: [], newStatic: (0..<40).map { "s\($0)" }, newAnimated: [])
+        store.lift = LiftSession(index: 3, mode: "va")
+        store.chain = true
+        store.handleLink(URL(string: "stickerport://whatsapp")!)
+        XCTAssertNil(store.lift, "the sticker viewer closes")
+        XCTAssertFalse(store.chain, "the Pi takes over from Add all")
+        XCTAssertEqual(store.selectTab, .packs)
+    }
 }

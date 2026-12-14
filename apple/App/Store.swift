@@ -14,6 +14,10 @@ final class Store {
     var justSent: String?
     /// The full-screen "add to the iPhone's sticker drawer" viewer, when open (see LiftView).
     var lift: LiftSession?
+    /// "Add all": each time the app is back from WhatsApp, the next pack goes over by itself (Stop ends it).
+    var chain = false
+    /// A tab a deep link asks for; RootView switches to it.
+    var selectTab: AppTab?
     var demo = false
     private var work: Task<Result<ImportResult, Error>, Never>?
 
@@ -134,8 +138,10 @@ final class Store {
             mark(pack)
         } catch let e as WhatsApp.SendError {
             self.error = e.errorDescription
+            chain = false
         } catch {
             self.error = WhatsApp.SendError.missing.errorDescription
+            chain = false
         }
     }
 
@@ -147,6 +153,27 @@ final class Store {
         library.packs[i].sentAt = Date()
         justSent = pack.id
         save()
+    }
+
+    // MARK: - Add all
+
+    func startChain() {
+        guard let next = nextPack else { return }
+        chain = true
+        send(next)
+    }
+
+    func stopChain() { chain = false }
+
+    /// The app is in front again during "Add all": send the next pack, or finish.
+    func continueChain() {
+        guard chain else { return }
+        guard let next = nextPack else {
+            chain = false
+            toast = "All \(library.packs.count) packs went to WhatsApp"
+            return
+        }
+        send(next)
     }
 
     func unmark(_ pack: Pack) {

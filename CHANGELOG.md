@@ -14,3 +14,7 @@
   start/stop/status, retry), resumable, with Telegram/Discord messages from pi-sideload's settings.
 - Two Pis: install-wda / install-app on Frame (Apple ID, Wi-Fi); setup/probe/start on any 64-bit Pi with the cable.
   idevice-tools now built on Ubuntu 22.04 (glibc 2.35) so it runs on Raspberry Pi OS Bookworm too; setup checks the OS.
+
+## 1.2 (14 Dec 2026)
+- WhatsApp in bulk: "Add all" sends the next pack each time you're back from WhatsApp (Stop ends it), and
+  stickerport://whatsapp?pack=<n> lets the Pi do every pack (pi/imessage.py whatsapp: Allow Paste + Add to WhatsApp).

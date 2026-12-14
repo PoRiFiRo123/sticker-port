@@ -20,6 +20,8 @@ with a cable to the iPhone does the tapping.
     python3 imessage.py status    how far it's got        stop    stops after the current sticker
     python3 imessage.py run       same as start, in the foreground        log    the last lines of the log
     python3 imessage.py retry     tries the ones that didn't go in again (retry ql: in the Quick Look viewer instead)
+    python3 imessage.py whatsapp  adds every pack to WhatsApp (opens each, taps Add to WhatsApp), in the background
+                                  (whatsapp retry: the packs that didn't go in; run-whatsapp: in the foreground)
 
 Needs: the iPhone plugged into the Pi with a data cable (XCTest on iOS 17+ only runs over USB) and unlocked, with
 Sticker Port open and the stickers imported; 3 free app slots (Sticker Port, plus 2 for WebDriverAgent); a 64-bit Pi OS
@@ -60,6 +62,8 @@ DDI_FILES = ["BuildManifest.plist", "Image.dmg", "Image.dmg.trustcache", "Image.
 WDA_PREFIX = "tech.nishitrk.wda.xctrunner"       # pi-sideload makes it tech.nishitrk.wda.xctrunner.<TEAMID>
 APP_PREFIX = "tech.nishitrk.stickers"
 ADD_LABELS = [s.strip() for s in os.environ.get("STICKER_ADD_LABEL", "Add Sticker").split("|") if s.strip()]
+WA_BUNDLE = "net.whatsapp.WhatsApp"
+WA_LABELS = [s.strip() for s in os.environ.get("STICKER_WA_LABEL", "Add to WhatsApp").split("|") if s.strip()]
 
 HOLD = float(os.environ.get("STICKER_HOLD", "1.2"))      # seconds to touch and hold
 AFTER = float(os.environ.get("STICKER_AFTER", "1.0"))    # wait after Add Sticker before the next one
@@ -460,6 +464,20 @@ class WDA:
             pass
         return False
 
+    def active_app(self):
+        v = self.call("GET", "/wda/activeAppInfo").get("value") or {}
+        return v.get("bundleId", "") if isinstance(v, dict) else ""
+
+    def alert_text(self):
+        try:
+            v = self.call("GET", self.s("/alert/text")).get("value")
+            return v if isinstance(v, str) else ""
+        except WDAError:
+            return ""
+
+    def accept_alert_named(self, name):
+        self.call("POST", self.s("/alert/accept"), {"name": name})
+
     def source(self):
         return self.call("GET", "/source?format=xml", timeout=60).get("value") or ""
 
@@ -715,12 +733,143 @@ def run(only=None):
         bridge.stop()
 
 
-def start():
+# ---------------------------------------------------------------- WhatsApp
+
+def wa_predicate():
+    return " OR ".join(f"label CONTAINS[c] '{l}' OR name CONTAINS[c] '{l}'" for l in WA_LABELS)
+
+
+def wa_total(wda, timeout=10):
+    """'<sent> of <total> packs added to WhatsApp' (or 'All <n> packs…') on Sticker Port's Packs tab."""
+    end = time.time() + timeout
+    while time.time() < end:
+        el = wda.find("accessibility id", "sp-packs")
+        m = re.search(r"(\d+) packs", str(wda.attr(el, "label") or "")) if el else None
+        if m:
+            return int(m.group(1))
+        time.sleep(0.3)
+    return None
+
+
+def wa_one(wda, k):
+    """Hands pack k to WhatsApp and taps its Add button: 'added', 'tapped', 'noadd' or 'nowhatsapp'."""
+    wda.open_url(f"stickerport://whatsapp?pack={k}")
+    time.sleep(0.8)
+    end, in_wa = time.time() + 20, False
+    while time.time() < end:
+        alert = wda.alert_text()
+        if alert and "paste" in alert.lower():           # iOS: "WhatsApp would like to paste from Stickers"
+            try:
+                wda.accept_alert_named("Allow Paste")
+            except WDAError:
+                wda.accept_alert()
+            continue
+        if wda.active_app() == WA_BUNDLE:
+            in_wa = True
+            el = wda.find("predicate string", wa_predicate())
+            if el:
+                wda.click(el)
+                gone_by = time.time() + 6
+                while time.time() < gone_by:
+                    time.sleep(0.5)
+                    if wda.alert_text():                   # WhatsApp asking once more ("Add" / "OK")
+                        wda.accept_alert()
+                        continue
+                    if not wda.find("predicate string", wa_predicate()):
+                        return "added"
+                return "tapped"
+        time.sleep(0.4)
+    return "noadd" if in_wa else "nowhatsapp"
+
+
+def run_whatsapp(only=None):
+    if os.path.exists(STOP):
+        os.remove(STOP)
+    state = load_state()
+    wa = state.setdefault("wa", {})
+    results = wa.setdefault("results", {})
+    bridge, wda = connect()
+    folder = os.path.join(DIR, "wa-" + time.strftime("%Y%m%d-%H%M%S"))
+    dumps = 0
+    restarts = 0
+    try:
+        wda.open_url("stickerport://whatsapp")
+        total = wa_total(wda) or wa.get("total")
+        if not total:
+            raise WDAError("Couldn't read how many packs there are. Is Sticker Port open with stickers imported?")
+        wa["total"] = total
+        todo = only if only is not None else list(range(wa.get("next", 0), total))
+        log(f"WhatsApp: adding {len(todo)} packs (of {total})")
+        if only is None and wa.get("next", 0) == 0:
+            notify(f"🟢 Adding {total} sticker packs to WhatsApp. Keep the iPhone plugged in and unlocked.")
+        k, started, done_here, failed_in_a_row = 0, time.time(), 0, 0
+        while k < len(todo):
+            if os.path.exists(STOP):
+                log("stopped (asked to)")
+                break
+            i = todo[k]
+            try:
+                res = wa_one(wda, i)
+            except WDAError as e:
+                restarts += 1
+                log(f"pack {i + 1}: lost WebDriverAgent ({e}); restarting ({restarts})")
+                if restarts > 8:
+                    notify(f"⚠️ WhatsApp packs: stopped at {i + 1} of {total}. Is the iPhone unlocked?")
+                    raise
+                bridge.stop()
+                time.sleep(5)
+                bridge, wda = connect()
+                continue
+            results[str(i)] = res
+            if res in ("added", "tapped"):
+                failed_in_a_row = 0
+            else:
+                failed_in_a_row += 1
+                log(f"pack {i + 1}: {res}")
+                if dumps < 3:                                 # what was on screen, for fixing the script
+                    dumps += 1
+                    os.makedirs(folder, exist_ok=True)
+                    try:
+                        with open(os.path.join(folder, f"pack{i + 1}.xml"), "w") as f:
+                            f.write(wda.source())
+                        wda.screenshot(os.path.join(folder, f"pack{i + 1}.png"))
+                        labels = ui_labels(open(os.path.join(folder, f"pack{i + 1}.xml")).read())
+                        log("  on screen: " + "; ".join(labels[:20]))
+                    except (WDAError, OSError):
+                        pass
+                if failed_in_a_row >= 3:
+                    msg = (f"WhatsApp packs: 3 in a row didn't go in (last: {res}). Stopped at {i + 1} of {total}. "
+                           f"Screens saved in {folder}.")
+                    log(msg)
+                    notify("⚠️ " + msg)
+                    break
+            if only is None:
+                wa["next"] = i + 1
+            save_state(state)
+            k += 1
+            done_here += 1
+            if done_here % 10 == 0:
+                per = (time.time() - started) / done_here
+                log(f"WhatsApp {i + 1}/{total} · {per:.1f} s each · about {(len(todo) - k) * per / 60:.0f} min left")
+        added = sum(1 for v in results.values() if v in ("added", "tapped"))
+        if only is None and wa.get("next", 0) >= total:
+            failed = [int(x) + 1 for x, v in results.items() if v not in ("added", "tapped")]
+            msg = f"✅ WhatsApp: {added} of {total} packs added"
+            msg += f"; these didn't go in: {failed[:20]} (python3 imessage.py whatsapp retry)." if failed else "."
+            log(msg)
+            notify(msg)
+        wda.open_url("stickerport://whatsapp")
+    finally:
+        save_state(state)
+        bridge.stop()
+
+
+def start(cmd="run"):
     if running():
         sys.exit("Already running. status / log / stop.")
     os.makedirs(DIR, exist_ok=True)
     out = open(os.path.join(DIR, "run.out"), "a")     # tracebacks; the log itself goes to run.log
-    p = subprocess.Popen([sys.executable, os.path.abspath(__file__), "run"], stdout=out, stderr=subprocess.STDOUT,
+    p = subprocess.Popen([sys.executable, os.path.abspath(__file__), cmd], stdout=out, stderr=subprocess.STDOUT,
                          stdin=subprocess.DEVNULL, start_new_session=True)
     with open(PID, "w") as f:
         f.write(str(p.pid))
@@ -758,7 +907,11 @@ def status():
     failed = [k for k, v in st.get("results", {}).items() if v != "added"]
     print(f"{'Running' if running() else 'Not running'} · viewer: {st.get('mode', 'not probed yet')}")
     if total:
-        print(f"{nxt} of {total} gone through · {added} added · {len(failed)} didn't go in")
+        print(f"iMessage: {nxt} of {total} gone through · {added} added · {len(failed)} didn't go in")
+    wa = st.get("wa") or {}
+    if wa.get("total"):
+        ok = sum(1 for v in wa.get("results", {}).values() if v in ("added", "tapped"))
+        print(f"WhatsApp: {wa.get('next', 0)} of {wa['total']} packs gone through · {ok} added")
     tail(8)
 
 
@@ -779,6 +932,18 @@ def main():
         probe()
     elif cmd == "run":
         run()
+    elif cmd == "whatsapp":
+        if len(sys.argv) > 2 and sys.argv[2] == "retry":
+            wa = load_state().get("wa") or {}
+            failed = sorted(int(k) for k, v in wa.get("results", {}).items() if v not in ("added", "tapped"))
+            if not failed:
+                sys.exit("No WhatsApp packs to retry.")
+            print(f"Retrying {len(failed)} packs.")
+            run_whatsapp(only=failed)
+        else:
+            start("run-whatsapp")
+    elif cmd == "run-whatsapp":
+        run_whatsapp()
     elif cmd == "start":
         start()
     elif cmd == "stop":

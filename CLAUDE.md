@@ -14,6 +14,8 @@ Load the `sticker-port-dev` skill (`.claude/skills/sticker-port-dev/SKILL.md`) b
   Add Sticker lifts it whole, shown full screen with VisionKit subject lifting ("va") or Quick Look ("ql");
   deep link `stickerport://lift?i=<n>&mode=va|ql` (accessibility ids sp-state "ready <n>", sp-index "<n+1> of <total>",
   sp-image, sp-next/back/close).
+- WhatsApp in bulk: "Add all" (`Store.chain`: on return from WhatsApp the next pack is sent), and the deep link
+  `stickerport://whatsapp?pack=<n>` (0-based) which the Pi's `whatsapp` command drives; `sp-packs` = "<sent> of <total> packs…".
 - `pi/imessage.py` — `install-wda`/`install-app` run on Frame (pi-sideload signs with the Apple ID, Wi-Fi install);
   the rest runs on whichever 64-bit Pi has the USB cable (the user uses their second Pi 4, not wall-mounted Frame):
   idevice-tools installs the developer disk image, starts WebDriverAgent with a localhost bridge, then per sticker
