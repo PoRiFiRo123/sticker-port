@@ -56,6 +56,8 @@ with WebDriverAgent, the way Apple's UI tests drive an iPhone:
    curl -fsSL https://raw.githubusercontent.com/PoRiFiRo123/sticker-port/main/pi/imessage.sh | bash -s start   # all of them, in the background (~5 s each)
    ```
    `status`, `stop`, `log`, `retry` (the ones that didn't go in). It resumes where it stopped.
+   If WebDriverAgent won't start, the message says what the iPhone's own log said about it; `diagnose` starts it once
+   and shows those lines (copies in `~/.sticker-port/diag-<time>/`).
 4. When it's done, delete Sticker Port and WebDriverAgent. The stickers stay in the drawer and sync through iCloud.
 
 Animated stickers go in as stills (iOS only animates stickers made from Live Photos). You can also go through them by

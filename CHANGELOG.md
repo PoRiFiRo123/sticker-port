@@ -18,3 +18,10 @@
 ## 1.2 (14 Dec 2026)
 - WhatsApp in bulk: "Add all" sends the next pack each time you're back from WhatsApp (Stop ends it), and
   stickerport://whatsapp?pack=<n> lets the Pi do every pack (pi/imessage.py whatsapp: Allow Paste + Add to WhatsApp).
+
+## Pi tools (14 Dec 2026)
+- WDA.ipa keeps libXCTestSwiftSupport.dylib and Testing.framework (only Xcode's XC*.framework copies are removed):
+  WebDriverAgent's test bundle links libXCTestSwiftSupport, and without it iOS can't load the test bundle
+  ("failed to bootstrap", NSError 103). Its search paths put the disk image's usr/lib first, so the phone's copy wins.
+- pi/imessage.py reads the iPhone's log while WebDriverAgent starts; when iOS refuses it, the error says what the
+  iPhone said (library not loaded, code signature…) instead of a guess. New `diagnose` command.
