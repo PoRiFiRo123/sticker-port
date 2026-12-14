@@ -83,10 +83,11 @@ struct LiftView: View {
                         status = found ? "ready \(session.index)" : "nosubject \(session.index)"
                     }
                     .aspectRatio(1, contentMode: .fit)
+                    .frame(maxWidth: 560)
                     .accessibilityIdentifier("sp-image")
                     .padding(.horizontal, 8)
                 } else if let r = rendered {
-                    Image(uiImage: r.image).resizable().aspectRatio(1, contentMode: .fit).padding(.horizontal, 8)
+                    Image(uiImage: r.image).resizable().aspectRatio(1, contentMode: .fit).frame(maxWidth: 560).padding(.horizontal, 8)
                         .onTapGesture { quickLook = fileURL() }
                 } else {
                     ProgressView().tint(.white).frame(maxWidth: .infinity).aspectRatio(1, contentMode: .fit)
@@ -165,9 +166,20 @@ struct LiftImage: UIViewRepresentable {
         let view = UIImageView()
         view.contentMode = .scaleAspectFit
         view.isUserInteractionEnabled = true
+        // take the space SwiftUI offers, not the picture's 800 pt
+        for axis in [NSLayoutConstraint.Axis.horizontal, .vertical] {
+            view.setContentHuggingPriority(.defaultLow, for: axis)
+            view.setContentCompressionResistancePriority(.defaultLow, for: axis)
+        }
         view.addInteraction(context.coordinator.interaction)
         context.coordinator.interaction.preferredInteractionTypes = [.imageSubject, .visualLookUp]
         return view
+    }
+
+    /// A square as big as the space allows.
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UIImageView, context: Context) -> CGSize? {
+        let side = min(proposal.width ?? 360, proposal.height ?? 360)
+        return CGSize(width: side, height: side)
     }
 
     func updateUIView(_ view: UIImageView, context: Context) {

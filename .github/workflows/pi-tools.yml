@@ -48,7 +48,7 @@ jobs:
         run: |
           APP=wda-build/Build/Products/Debug-iphoneos/WebDriverAgentRunner-Runner.app
           echo "Frameworks before:"; ls "$APP/Frameworks"
-          rm -rf "$APP"/Frameworks/XC*.framework "$APP"/Frameworks/Testing.framework "$APP"/Frameworks/libXCTestSwiftSupport.dylib
+          rm -rf "$APP"/Frameworks/XC*.framework "$APP"/Frameworks/Testing.framework "$APP"/Frameworks/libXCTestSwiftSupport.dylib "$APP"/PlugIns/*.dSYM
           echo "Frameworks kept:"; ls "$APP/Frameworks"; ls "$APP/PlugIns"
           /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $WDA_BUNDLE_ID.xctrunner" "$APP/Info.plist"
           /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $WDA_BUNDLE_ID.xctrunner.xctest" "$APP/PlugIns/WebDriverAgentRunner.xctest/Info.plist"
