@@ -5,7 +5,7 @@ name: Pi tools (WebDriverAgent + idevice-tools)
 #       * bundle IDs renamed so isideload accepts it: the runner is <WDA_BUNDLE_ID>.xctrunner and its test bundle
 #         <WDA_BUNDLE_ID>.xctrunner.xctest (isideload wants every plug-in's ID to start with the app's ID),
 #       * Xcode's XCTest frameworks removed: on iOS 17+ the launcher loads the phone's own from the developer disk image.
-#   - idevice-tools-linux-arm64: the CLI from jkcoxson/idevice (the library pi-sideload uses) — XCTest launcher with a
+#   - idevice-tools-linux-arm64 (64-bit Pi OS, glibc 2.35+): the CLI from jkcoxson/idevice (the library pi-sideload uses) — XCTest launcher with a
 #     localhost bridge to WebDriverAgent, developer disk image install (cryptexd), USB pairing, app list.
 # Both go to the "pi-tools" pre-release (assets replaced each run; never marked latest, so app builds stay "latest").
 # Versions live in pi/versions.env; this runs when that file or this workflow changes, or by hand.
@@ -61,7 +61,8 @@ jobs:
         with: { name: wda, path: WDA.ipa, retention-days: 14 }
 
   idevice:
-    runs-on: ubuntu-24.04-arm
+    # Ubuntu 22.04 (glibc 2.35), so it runs on Raspberry Pi OS Bookworm (2.36) as well as Trixie
+    runs-on: ubuntu-22.04-arm
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -81,6 +82,7 @@ jobs:
           cargo build --release --bin idevice-tools
           cp target/release/idevice-tools ../idevice-tools-linux-arm64
           cd .. && file idevice-tools-linux-arm64 && (./idevice-tools-linux-arm64 --help 2>&1 | head -30 || true)
+          echo "needs glibc $(objdump -T idevice-tools-linux-arm64 | grep -o 'GLIBC_[0-9.]*' | sort -V | tail -1)"
       - uses: actions/upload-artifact@v4
         with: { name: idevice, path: idevice-tools-linux-arm64, retention-days: 14 }
 

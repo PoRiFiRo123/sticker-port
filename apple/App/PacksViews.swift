@@ -416,15 +416,18 @@ struct LiftHelpView: View {
                 }
                 Section("Before you start") {
                     Row(n: 1, text: "Free 3 app slots: this app, plus 2 for WebDriverAgent. Remove Lights for now; it goes back after.")
-                    Row(n: 2, text: "Plug the iPhone into Frame with a cable and keep it unlocked with this app open. It keeps the screen on.")
+                    Row(n: 2, text: "Plug the iPhone into the Pi that does the tapping with a data cable, and keep it unlocked with this app open. It keeps the screen on.")
                     Row(n: 3, text: "Animated stickers go in as stills. WhatsApp keeps them animated.")
                 }
                 Section {
-                    command("setup", "Installs what's needed and WebDriverAgent")
+                    command("install-wda", "Signs WebDriverAgent with your Apple ID and installs it over Wi-Fi")
+                } header: { Text("On Frame (it has your Apple ID)") }
+                Section {
+                    command("setup", "USB pairing, the developer disk image, the tools")
                     command("probe", "Tries one sticker and checks Add Sticker shows up")
                     command("start", "Adds them all, in the background")
                     command("status", "How far it's got")
-                } header: { Text("On Frame (SSH)") } footer: {
+                } header: { Text("On the Pi with the cable (SSH)") } footer: {
                     Text("\(total.formatted()) stickers at about 5 s each is roughly \(hours < 1 ? "under an hour" : "\(Int(hours.rounded())) hours"). It picks up where it stopped if anything breaks.")
                 }
                 Section("When it's done") {

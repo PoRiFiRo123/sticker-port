@@ -12,3 +12,5 @@
   lifting or Quick Look. Deep link stickerport://lift?i=<n>&mode=va|ql.
 - pi/imessage.py + pi-tools workflow: the Pi adds every sticker through WebDriverAgent over USB (setup, probe,
   start/stop/status, retry), resumable, with Telegram/Discord messages from pi-sideload's settings.
+- Two Pis: install-wda / install-app on Frame (Apple ID, Wi-Fi); setup/probe/start on any 64-bit Pi with the cable.
+  idevice-tools now built on Ubuntu 22.04 (glibc 2.35) so it runs on Raspberry Pi OS Bookworm too; setup checks the OS.

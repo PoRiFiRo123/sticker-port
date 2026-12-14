@@ -14,8 +14,10 @@ Load the `sticker-port-dev` skill (`.claude/skills/sticker-port-dev/SKILL.md`) b
   Add Sticker lifts it whole, shown full screen with VisionKit subject lifting ("va") or Quick Look ("ql");
   deep link `stickerport://lift?i=<n>&mode=va|ql` (accessibility ids sp-state "ready <n>", sp-index "<n+1> of <total>",
   sp-image, sp-next/back/close).
-- `pi/imessage.py` — runs on the Pi: idevice-tools (USB) installs the developer disk image, starts WebDriverAgent with
-  a localhost bridge, then per sticker opens the deep link, touches and holds sp-image and taps "Add Sticker".
+- `pi/imessage.py` — `install-wda`/`install-app` run on Frame (pi-sideload signs with the Apple ID, Wi-Fi install);
+  the rest runs on whichever 64-bit Pi has the USB cable (the user uses their second Pi 4, not wall-mounted Frame):
+  idevice-tools installs the developer disk image, starts WebDriverAgent with a localhost bridge, then per sticker
+  opens the deep link, touches and holds sp-image and taps "Add Sticker".
   State in ~/.sticker-port/state.json. `.github/workflows/pi-tools.yml` builds WDA.ipa + idevice-tools → `pi-tools` release.
 - `apple/App/Demo.swift` — made-up stickers for CI screenshots (`-StickersDemo YES -StickersState empty|importing|ready`).
 

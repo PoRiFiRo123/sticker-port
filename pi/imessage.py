@@ -6,16 +6,25 @@ the subject of a picture. So this does what Apple's UI tests do: WebDriverAgent 
 pi-sideload with your free Apple ID) runs on the iPhone, and this script asks it, sticker by sticker, to open
 stickerport://lift?i=<n> in Sticker Port, touch and hold the picture, and tap Add Sticker.
 
-    python3 imessage.py setup     installs what's needed: usbmuxd, idevice-tools, the developer disk image, WebDriverAgent
+Two Pis can share the work: the one with pi-sideload (Frame) signs and installs the apps over Wi-Fi, and any 64-bit Pi
+with a cable to the iPhone does the tapping.
+
+  On Frame (pi-sideload, your Apple ID; the iPhone on the Wi-Fi, unlocked):
+    python3 imessage.py install-wda   signs WebDriverAgent and installs it over Wi-Fi (install-app: Sticker Port)
+
+  On the Pi with the cable:
+    python3 imessage.py setup     installs what's needed: usbmuxd, idevice-tools, USB pairing, the developer disk image
+                                  (and WebDriverAgent, if this Pi has pi-sideload)
     python3 imessage.py probe     tries one sticker, works out which viewer shows Add Sticker, saves what it saw
     python3 imessage.py start     adds them all in the background (resumes where it stopped)
     python3 imessage.py status    how far it's got        stop    stops after the current sticker
     python3 imessage.py run       same as start, in the foreground        log    the last lines of the log
     python3 imessage.py retry     tries the ones that didn't go in again (retry ql: in the Quick Look viewer instead)
 
-Needs: the iPhone plugged into this Pi with a cable (XCTest on iOS 17+ only runs over USB) and unlocked, with Sticker
-Port open and the stickers imported; 3 free app slots (Sticker Port, plus 2 for WebDriverAgent). Only Python's
-standard library. Files live in ~/.sticker-port.
+Needs: the iPhone plugged into the Pi with a data cable (XCTest on iOS 17+ only runs over USB) and unlocked, with
+Sticker Port open and the stickers imported; 3 free app slots (Sticker Port, plus 2 for WebDriverAgent); a 64-bit Pi OS
+(Bookworm or newer). Only Python's standard library. Files live in ~/.sticker-port. For Telegram/Discord messages on a
+Pi without pi-sideload, copy Frame's ~/.pi-sideload/config.json to ~/.sticker-port/notify.json.
 """
 import json
 import os
@@ -88,11 +97,16 @@ def save_state(state):
 
 
 def notify(text):
-    """Telegram / Discord, with the settings pi-sideload already has (~/.pi-sideload/config.json)."""
-    try:
-        with open(os.path.join(PS_DIR, "config.json")) as f:
-            cfg = json.load(f)
-    except (OSError, ValueError):
+    """Telegram / Discord, with pi-sideload's settings (~/.pi-sideload/config.json, or a copy in ~/.sticker-port/notify.json)."""
+    cfg = None
+    for path in (os.path.join(PS_DIR, "config.json"), os.path.join(DIR, "notify.json")):
+        try:
+            with open(path) as f:
+                cfg = json.load(f)
+            break
+        except (OSError, ValueError):
+            continue
+    if not cfg:
         return
     try:
         if cfg.get("telegram_bot_token") and cfg.get("telegram_chat_id"):
@@ -136,13 +150,30 @@ def find_app(prefix):
 
 # ---------------------------------------------------------------- setup
 
+def check_os():
+    """idevice-tools is built for 64-bit Linux on ARM with glibc 2.35+ (Raspberry Pi OS Bookworm or newer)."""
+    import struct
+    if os.environ.get("STICKER_SKIP_OS_CHECK"):          # tests on a non-Pi machine
+        return "check skipped"
+    if os.uname().machine not in ("aarch64", "arm64") or struct.calcsize("P") != 8 \
+            or not os.path.exists("/lib/ld-linux-aarch64.so.1"):
+        sys.exit("This Pi runs a 32-bit OS (or isn't ARM). Flash 'Raspberry Pi OS Lite (64-bit)' with Raspberry Pi "
+                 "Imager, or tell Claude and it can build a 32-bit idevice-tools.")
+    lib = os.confstr("CS_GNU_LIBC_VERSION") or ""          # "glibc 2.36"
+    m = re.search(r"(\d+)\.(\d+)", lib)
+    if m and (int(m.group(1)), int(m.group(2))) < (2, 35):
+        sys.exit(f"This Pi's OS is too old ({lib}; needs 2.35+). Update to Raspberry Pi OS Bookworm or newer.")
+    return lib
+
+
 def setup(update=False):
-    if os.uname().machine not in ("aarch64", "arm64"):
-        sys.exit("This is built for a 64-bit Raspberry Pi (aarch64).")
+    say("0/5 This Pi")
+    print(f"{os.uname().nodename} · {os.uname().machine} · {check_os()}")
 
     say("1/5 usbmuxd (talks to the iPhone over USB)")
     if not shutil.which("usbmuxd") and not os.path.exists("/usr/sbin/usbmuxd"):
-        subprocess.run(["sudo", "apt-get", "install", "-y", "usbmuxd"], check=True)
+        if subprocess.run(["sudo", "apt-get", "install", "-y", "usbmuxd"]).returncode != 0:
+            sys.exit("Couldn't install usbmuxd. Try: sudo apt-get update && sudo apt-get install -y usbmuxd")
     print("ok")
 
     say("2/5 idevice-tools")
@@ -173,9 +204,15 @@ def setup(update=False):
     app = find_app(APP_PREFIX)
     print(f"Sticker Port: {app or 'NOT INSTALLED'}")
     wda = find_app(WDA_PREFIX)
+    if (not wda or update) and not os.path.exists(PS_BIN):
+        print(f"WebDriverAgent: {wda or 'NOT INSTALLED'}")
+        say("WebDriverAgent needs installing from Frame (it has your Apple ID). On Frame, with the iPhone on the Wi-Fi:")
+        print(f"  curl -fsSL https://raw.githubusercontent.com/{REPO}/main/pi/imessage.sh | bash -s install-wda")
+        print("Then run setup here again.")
+        if not app:
+            print("Sticker Port isn't on the iPhone either: install-app on Frame installs it.")
+        return
     if not wda or update:
-        if not os.path.exists(PS_BIN):
-            sys.exit("pi-sideload isn't set up on this Pi (~/.pi-sideload). It signs WebDriverAgent with your Apple ID.")
         ipa = os.path.join(DIR, "WDA.ipa")
         download(f"{TOOLS_URL}/WDA.ipa", ipa)
         print("Installing WebDriverAgent (signs it with your Apple ID; takes a minute)…")
@@ -230,6 +267,49 @@ def link_ddi_payloads():
             if not os.path.exists(target):
                 os.makedirs(os.path.dirname(target), exist_ok=True)
                 os.symlink(os.path.join(DDI, local), target)
+
+
+# ---------------------------------------------------------------- install from Frame (Wi-Fi)
+
+def browse(service):
+    """[(ip, port)] for an mDNS service (avahi-utils), IPv4 only. Same as pi-sideload's auto.py."""
+    try:
+        out = subprocess.run(["avahi-browse", "-rpt", service], capture_output=True, text=True, timeout=20).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    found = []
+    for line in out.splitlines():
+        parts = line.split(";")
+        if parts[0] == "=" and len(parts) > 8 and parts[2] == "IPv4":
+            found.append((parts[7], int(parts[8])))
+    return found
+
+
+def install_over_wifi(what):
+    """On the Pi with pi-sideload: sign WDA.ipa (or Stickers.ipa) with the Apple ID and install it over Wi-Fi."""
+    if not os.path.exists(PS_BIN):
+        sys.exit("This Pi doesn't have pi-sideload (~/.pi-sideload). Run this on Frame.")
+    try:
+        with open(os.path.join(PS_DIR, "config.json")) as f:
+            cfg = json.load(f)
+    except (OSError, ValueError):
+        cfg = {}
+    rp = browse("_remotepairing._tcp")
+    host = cfg.get("iphone_host") or next((ip for ip, _ in browse("_apple-mobdev2._tcp")), None) or (rp[0][0] if rp else None)
+    port = cfg.get("iphone_rp_port") or next((p for ip, p in rp if ip == host), None)
+    if not host or not port:
+        sys.exit("Can't find the iPhone on the Wi-Fi. Unlock it (same Wi-Fi as this Pi) and try again.")
+    name, url = ("WebDriverAgent", f"{TOOLS_URL}/WDA.ipa") if what == "wda" else ("Sticker Port", APP_URL)
+    ipa = os.path.join(DIR, "WDA.ipa" if what == "wda" else "Stickers.ipa")
+    say(f"Installing {name} on the iPhone at {host} (signs it with your Apple ID; a minute or two)")
+    download(url, ipa)
+    p = subprocess.run([PS_BIN, "install", ipa, "--host", host, "--rp-port", str(port), "--dir", PS_DIR,
+                        "--extensions", "register"], capture_output=True, text=True, timeout=900, stdin=subprocess.DEVNULL)
+    print((p.stdout + p.stderr).strip()[-1500:])
+    if p.returncode != 0:
+        sys.exit(f"{name} didn't install. If it says the app limit is reached, delete an app you sideloaded (say "
+                 "Lights): Sticker Port + WebDriverAgent need 3 slots.")
+    say(f"{name} is on the iPhone." + (" Now plug the iPhone into the other Pi and run setup there." if what == "wda" else ""))
 
 
 # ---------------------------------------------------------------- WebDriverAgent
@@ -469,6 +549,7 @@ def ui_labels(xml):
 
 
 def connect():
+    check_os()
     runner = find_app(WDA_PREFIX)
     if not runner:
         sys.exit("WebDriverAgent isn't on the iPhone. Run setup first.")
@@ -666,6 +747,8 @@ def main():
     cmd = sys.argv[1] if len(sys.argv) > 1 else "help"
     if cmd == "setup":
         setup(update="--update" in sys.argv)
+    elif cmd in ("install-wda", "install-app"):
+        install_over_wifi("wda" if cmd == "install-wda" else "app")
     elif cmd == "probe":
         probe()
     elif cmd == "run":
