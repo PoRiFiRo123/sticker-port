@@ -908,20 +908,31 @@ def probe():
             if mode == "va" and st is None and wda.accept_alert():
                 st = wait_state(wda, i, 8)
             total = read_total(wda)
-            report.append(f"{mode}: opened, state={st}, total={total}")
-            dump(f"{mode}-1-open")
+            seen = (f"sticker {i + 1} of {total}" if total else "the viewer didn't show up") if mode == "va" \
+                else f"sticker {i + 1} in Quick Look"
+            line = f"{mode}: {seen}" + (f", VisionKit says: {st or 'nothing'}" if mode == "va" else "")
+            print("  " + line)
+            report.append(line)
+            opened = ui_labels(dump(f"{mode}-1-open"))
             if st not in ("ready", "nosubject"):
                 continue
             x, y = press_point(wda, mode)
-            wda.hold(x, y, HOLD)
-            time.sleep(0.6)
-            xml = dump(f"{mode}-2-held")
-            labels = ui_labels(xml)
-            report.append(f"{mode}: after touch and hold at ({x:.0f}, {y:.0f}): " + "; ".join(labels[:30]))
-            btn = wait_add_button(wda, 2)
-            if not btn:
-                print("  no Add Sticker. On screen:", "; ".join(labels[:20]) or "(nothing readable)")
+            btn = None
+            for n, secs in enumerate((HOLD, HOLD + 1.3), 1):
+                wda.hold(x, y, secs)
+                time.sleep(0.6)
+                held = ui_labels(dump(f"{mode}-2-held{n}"))
+                new = [l for l in held if l not in opened]      # a menu, if the touch and hold brought one up
+                line = f"touch and hold {secs:.1f} s at ({x:.0f}, {y:.0f}): " + \
+                    ("; ".join(new[:15]) or "nothing new on screen (no menu)")
+                print("  " + line)
+                report.append(f"{mode}: {line}")
+                btn = wait_add_button(wda, 2)
+                if btn:
+                    break
                 wda.tap(wda.width * 0.08, wda.height * 0.5)   # close any menu
+                time.sleep(0.8)
+            if not btn:
                 continue
             wda.click(btn)
             time.sleep(1.5)
@@ -931,11 +942,11 @@ def probe():
             state.setdefault("results", {})[str(i)] = "added"
             save_state(state)
             say(f"✅ It works in '{mode}': sticker {i + 1} went into the sticker drawer. Check it in Messages › + › Stickers.")
-            print(f"Then: python3 {sys.argv[0]} start   (about {((total or 0) - i - 1) * 5 / 3600:.1f} h)")
+            print(f"Then: {CLI} start   (about {((total or 0) - i - 1) * 5 / 3600:.1f} h)")
             break
         else:
             say("Neither viewer showed Add Sticker.")
-            print(f"Screens and UI trees are in {folder}. Send that folder (zip it) to Claude to adjust the script.")
+            print(f"Screens and UI trees: {folder}")
     finally:
         with open(os.path.join(folder, "report.txt"), "w") as f:
             f.write("\n".join(report) + "\n")
