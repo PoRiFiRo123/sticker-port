@@ -310,6 +310,8 @@ def install_over_wifi(what):
         sys.exit(f"{name} didn't install. If it says the app limit is reached, delete an app you sideloaded (say "
                  "Lights): Sticker Port + WebDriverAgent need 3 slots.")
     say(f"{name} is on the iPhone." + (" Now plug the iPhone into the other Pi and run setup there." if what == "wda" else ""))
+    if what == "wda":
+        print("Its icon closes straight away if you tap it. That's normal: it's a test runner, and only the Pi can start it.")
 
 
 # ---------------------------------------------------------------- WebDriverAgent

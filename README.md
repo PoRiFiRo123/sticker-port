@@ -36,6 +36,7 @@ with WebDriverAgent, the way Apple's UI tests drive an iPhone:
    ```bash
    curl -fsSL https://raw.githubusercontent.com/PoRiFiRo123/sticker-port/main/pi/imessage.sh | bash -s install-wda
    ```
+   Tapping the WebDriverAgent icon just closes it: it's a test runner that only the Pi can start (over USB).
 3. Plug the iPhone into a 64-bit Pi (Raspberry Pi OS Bookworm or newer; Frame or any other) with a data cable, unlock
    it, open Sticker Port. XCTest on iOS 17+ only runs over USB; the cable also keeps it charged. On that Pi:
    ```bash
