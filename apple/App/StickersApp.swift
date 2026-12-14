@@ -57,7 +57,8 @@ struct RootView: View {
         .tint(Theme.on)
         .task {
             // CI screenshots: -StickersLift <n>
-            if store.demo, Store.arg("-StickersChain") == "YES" { store.chain = true }
+            // (reads the launch arguments directly: store.start() may not have run yet)
+            if ProcessInfo.processInfo.arguments.contains("-StickersDemo"), Store.arg("-StickersChain") == "YES" { store.chain = true }
             if let n = Store.arg("-StickersLift").flatMap(Int.init) {
                 try? await Task.sleep(nanoseconds: 600_000_000)
                 store.openLift(at: n)
