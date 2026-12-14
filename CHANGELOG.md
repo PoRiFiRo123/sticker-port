@@ -34,3 +34,7 @@
   Registered as an app of its own, its profile never reached the iPhone (it isn't an app extension) and iOS refused
   the bundle: amfid "No matching profile found" (-413), "code signature invalid", "failed to bootstrap" 103.
   WebDriverAgent now takes 1 app slot, not 2. The iPhone's log is decoded (’ instead of \M-b\M^@\M^Y).
+- probe tries the first 4 stickers (STICKER_PROBE) in both viewers and says what came up after each touch and hold;
+  the run uses the viewer that worked and tries the other one when a sticker doesn't go in (STICKER_FALLBACK=0 turns
+  that off). Seen on the iPhone: in Quick Look, a sticker that is mostly words gets Live Text (Copy, Select All,
+  Look Up) instead of Add Sticker; Sticker Port's own viewer doesn't look for text.

@@ -71,6 +71,7 @@ TRUST_HELP = ("On the iPhone: Settings › General › VPN & Device Management �
               "Trust (and Verify App if it's there). Also Settings › Developer › Enable UI Automation must be on. "
               "Then run the same command again.")
 HOLD = float(os.environ.get("STICKER_HOLD", "1.2"))      # seconds to touch and hold
+FALLBACK = os.environ.get("STICKER_FALLBACK", "1") != "0"  # a sticker that doesn't go in: try the other viewer once
 AFTER = float(os.environ.get("STICKER_AFTER", "1.0"))    # wait after Add Sticker before the next one
 
 
@@ -881,13 +882,46 @@ def connect():
     return bridge, wda
 
 
+def probe_one(wda, i, mode, dump):
+    """One sticker in one viewer, saying what happens at each step. Returns 'added' or why not."""
+    wda.open_url(f"stickerport://lift?i={i}&mode={mode}")
+    st = wait_state(wda, i, 10) if mode == "va" else (time.sleep(2) or "ready")
+    if mode == "va" and st is None and wda.accept_alert():
+        st = wait_state(wda, i, 8)
+    if mode == "va":
+        print("  va (Sticker Port's viewer): " + {"ready": "VisionKit found a subject", "nosubject":
+              "VisionKit found no subject", None: "the viewer didn't show up"}.get(st, f"VisionKit: {st}"))
+    else:
+        print("  ql (Quick Look):")
+    opened = ui_labels(dump(f"{i + 1}-{mode}-1-open"))
+    if st not in ("ready", "nosubject"):
+        return "noviewer"
+    x, y = press_point(wda, mode)
+    for n, secs in enumerate((HOLD, HOLD + 1.3), 1):
+        wda.hold(x, y, secs)
+        time.sleep(0.6)
+        held = ui_labels(dump(f"{i + 1}-{mode}-2-held{n}"))
+        new = [l.split(": ", 1)[-1] for l in held if l not in opened]     # a menu, if one came up
+        print(f"    touch and hold {secs:.1f} s: " + ("; ".join(new[:12]) or "nothing came up"))
+        btn = wait_add_button(wda, 2)
+        if btn:
+            wda.click(btn)
+            time.sleep(1.5)
+            dump(f"{i + 1}-{mode}-3-added")
+            print("    tapped Add Sticker ✅")
+            return "added"
+        wda.tap(wda.width * 0.08, wda.height * 0.5)       # close any menu
+        time.sleep(0.8)
+    return "nosubject" if st == "nosubject" else "nomenu"
+
+
 def probe():
+    """Tries the first few stickers (STICKER_PROBE, default 4) in both viewers and keeps the one that works."""
     folder = os.path.join(DIR, "probe-" + time.strftime("%Y%m%d-%H%M%S"))
     os.makedirs(folder)
     state = load_state()
-    i = state.get("next", 0)
+    first = state.get("next", 0)
     bridge, wda = connect()
-    report = []
 
     def dump(name):
         try:
@@ -896,60 +930,44 @@ def probe():
                 f.write(xml)
             wda.screenshot(os.path.join(folder, name + ".png"))
             return xml
-        except WDAError as e:
-            report.append(f"{name}: couldn't save ({e})")
+        except WDAError:
             return ""
 
+    worked = {"va": 0, "ql": 0}
+    tried = {"va": 0, "ql": 0}
+    results = state.setdefault("results", {})
+    total = None
     try:
-        for mode in ("va", "ql"):
-            say(f"Viewer '{mode}' ({'in Sticker Port' if mode == 'va' else 'Quick Look'}), sticker {i + 1}")
-            wda.open_url(f"stickerport://lift?i={i}&mode={mode}")
-            st = wait_state(wda, i, 10) if mode == "va" else (time.sleep(2) or "ready")
-            if mode == "va" and st is None and wda.accept_alert():
-                st = wait_state(wda, i, 8)
-            total = read_total(wda)
-            seen = (f"sticker {i + 1} of {total}" if total else "the viewer didn't show up") if mode == "va" \
-                else f"sticker {i + 1} in Quick Look"
-            line = f"{mode}: {seen}" + (f", VisionKit says: {st or 'nothing'}" if mode == "va" else "")
-            print("  " + line)
-            report.append(line)
-            opened = ui_labels(dump(f"{mode}-1-open"))
-            if st not in ("ready", "nosubject"):
-                continue
-            x, y = press_point(wda, mode)
-            btn = None
-            for n, secs in enumerate((HOLD, HOLD + 1.3), 1):
-                wda.hold(x, y, secs)
-                time.sleep(0.6)
-                held = ui_labels(dump(f"{mode}-2-held{n}"))
-                new = [l for l in held if l not in opened]      # a menu, if the touch and hold brought one up
-                line = f"touch and hold {secs:.1f} s at ({x:.0f}, {y:.0f}): " + \
-                    ("; ".join(new[:15]) or "nothing new on screen (no menu)")
-                print("  " + line)
-                report.append(f"{mode}: {line}")
-                btn = wait_add_button(wda, 2)
-                if btn:
+        wda.open_url(f"stickerport://lift?i={first}&mode=va")
+        total = read_total(wda) or state.get("total")
+        last = min(first + int(os.environ.get("STICKER_PROBE", "4")), total or first + 4)
+        for i in range(first, last):
+            say(f"Sticker {i + 1}")
+            for mode in ("va", "ql"):
+                res = probe_one(wda, i, mode, dump)
+                tried[mode] += 1
+                results[str(i)] = res
+                if res == "added":
+                    worked[mode] += 1
+                    state["added"] = state.get("added", 0) + 1
                     break
-                wda.tap(wda.width * 0.08, wda.height * 0.5)   # close any menu
-                time.sleep(0.8)
-            if not btn:
-                continue
-            wda.click(btn)
-            time.sleep(1.5)
-            after = ui_labels(dump(f"{mode}-3-added"))
-            report.append(f"{mode}: tapped Add Sticker; then on screen: " + "; ".join(after[:30]))
-            state.update(mode=mode, next=i + 1, total=total or state.get("total"), added=state.get("added", 0) + 1)
-            state.setdefault("results", {})[str(i)] = "added"
+            state["next"] = i + 1
             save_state(state)
-            say(f"✅ It works in '{mode}': sticker {i + 1} went into the sticker drawer. Check it in Messages › + › Stickers.")
-            print(f"Then: {CLI} start   (about {((total or 0) - i - 1) * 5 / 3600:.1f} h)")
-            break
+        best = max(("va", "ql"), key=lambda m: (worked[m], m == "va"))
+        if worked[best]:
+            other = "ql" if best == "va" else "va"
+            state.update(mode=best, total=total or state.get("total"))
+            save_state(state)
+            say(f"✅ Add Sticker works: {worked['va']} of {tried['va']} in Sticker Port's viewer, "
+                f"{worked['ql']} of {tried['ql']} in Quick Look.")
+            print(f"The run uses {best}, and tries {other} when a sticker doesn't go in. Check the new ones in "
+                  f"Messages › + › Stickers.\nThen: {CLI} start   (about {((total or 0) - last) * 6 / 3600:.1f} h)")
         else:
-            say("Neither viewer showed Add Sticker.")
+            say(f"Add Sticker didn't come up for stickers {first + 1}–{last}.")
             print(f"Screens and UI trees: {folder}")
     finally:
-        with open(os.path.join(folder, "report.txt"), "w") as f:
-            f.write("\n".join(report) + "\n")
+        with open(os.path.join(folder, "state.json"), "w") as f:
+            json.dump({"worked": worked, "tried": tried}, f)
         bridge.stop()
     print(f"\nSaved: {folder}")
 
@@ -986,6 +1004,9 @@ def run(only=None):
             i = todo[k]
             try:
                 res = add_one(wda, i, mode)
+                if res != "added" and FALLBACK:           # text stickers: Quick Look selects the text instead
+                    res2 = add_one(wda, i, "ql" if mode == "va" else "va")
+                    res = "added" if res2 == "added" else f"{res}/{res2}"
             except WDAError as e:
                 restarts += 1
                 log(f"sticker {i + 1}: lost WebDriverAgent ({e}); restarting ({restarts})")
