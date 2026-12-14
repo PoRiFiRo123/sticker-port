@@ -11,7 +11,7 @@ stickerport://lift?i=<n> in Sticker Port, touch and hold the picture, and tap Ad
     python3 imessage.py start     adds them all in the background (resumes where it stopped)
     python3 imessage.py status    how far it's got        stop    stops after the current sticker
     python3 imessage.py run       same as start, in the foreground        log    the last lines of the log
-    python3 imessage.py retry     tries the ones that didn't go in (no subject found, no menu…) again
+    python3 imessage.py retry     tries the ones that didn't go in again (retry ql: in the Quick Look viewer instead)
 
 Needs: the iPhone plugged into this Pi with a cable (XCTest on iOS 17+ only runs over USB) and unlocked, with Sticker
 Port open and the stickers imported; 3 free app slots (Sticker Port, plus 2 for WebDriverAgent). Only Python's
@@ -437,7 +437,7 @@ def add_one(wda, i, mode):
     if mode == "ql":
         time.sleep(1.6)
         state = "ready"
-    if state != "ready":
+    if state not in ("ready", "nosubject"):    # 'nosubject': iOS's quick check found none; touch and hold anyway
         return state or "timeout"
     x, y = press_point(wda, mode)
     wda.hold(x, y, HOLD)
@@ -446,7 +446,7 @@ def add_one(wda, i, mode):
         wda.hold(x, y, HOLD + 0.8)
         btn = wait_add_button(wda, 3)
     if not btn:
-        return "nomenu"
+        return "nosubject" if state == "nosubject" else "nomenu"
     wda.click(btn)
     time.sleep(AFTER)
     return "added"
@@ -546,7 +546,7 @@ def run(only=None):
     if os.path.exists(STOP):
         os.remove(STOP)
     state = load_state()
-    mode = state.get("mode")
+    mode = os.environ.get("STICKER_MODE") or state.get("mode")
     if not mode:
         sys.exit("Run probe first (it works out how to add stickers on this iPhone).")
     results = state.setdefault("results", {})
@@ -683,6 +683,8 @@ def main():
         failed = sorted(int(k) for k, v in st.get("results", {}).items() if v != "added")
         if not failed:
             sys.exit("Nothing to retry.")
+        if len(sys.argv) > 2 and sys.argv[2] in ("va", "ql"):
+            os.environ["STICKER_MODE"] = sys.argv[2]        # retry ql: try the leftovers in Quick Look
         print(f"Retrying {len(failed)} stickers.")
         run(only=failed)
     else:
