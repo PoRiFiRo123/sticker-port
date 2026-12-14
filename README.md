@@ -41,7 +41,7 @@ touch and hold the subject of a picture. So the app shows each sticker prepared 
 caption and figure lift as one shape, on a flat dark background, centred on the sticker) and your Pi does the tapping
 with WebDriverAgent, the way Apple's UI tests drive an iPhone:
 
-1. Free 3 app slots (Sticker Port + 2 for WebDriverAgent).
+1. Free 2 app slots (Sticker Port + WebDriverAgent).
 2. On the Pi with [pi-sideload](https://github.com/PoRiFiRo123/pi-sideload) (Frame), which signs it with your Apple ID,
    with the iPhone unlocked on the same Wi-Fi:
    ```bash

@@ -25,7 +25,7 @@ with a cable to the iPhone does the tapping.
                                   (whatsapp retry: the packs that didn't go in; run-whatsapp: in the foreground)
 
 Needs: the iPhone plugged into the Pi with a data cable (XCTest on iOS 17+ only runs over USB) and unlocked, with
-Sticker Port open and the stickers imported; 3 free app slots (Sticker Port, plus 2 for WebDriverAgent); a 64-bit Pi OS
+Sticker Port open and the stickers imported; 2 free app slots (Sticker Port and WebDriverAgent); a 64-bit Pi OS
 (Bookworm or newer). Only Python's standard library. Files live in ~/.sticker-port. For Telegram/Discord messages on a
 Pi without pi-sideload, copy Frame's ~/.pi-sideload/config.json to ~/.sticker-port/notify.json.
 """
@@ -305,12 +305,12 @@ def setup(update=False):
         ipa = os.path.join(DIR, "WDA.ipa")
         download(f"{TOOLS_URL}/WDA.ipa", ipa)
         print("Installing WebDriverAgent (signs it with your Apple ID; takes a minute)…")
-        p = subprocess.run([PS_BIN, "install", ipa, "--usb", "--dir", PS_DIR, "--extensions", "register"],
+        p = subprocess.run([PS_BIN, "install", ipa, "--usb", "--dir", PS_DIR, "--extensions", "reuse"],
                            capture_output=True, text=True, timeout=900, stdin=subprocess.DEVNULL)
         print((p.stdout + p.stderr).strip()[-1500:])
         if p.returncode != 0:
             sys.exit("WebDriverAgent didn't install. If it says the app limit is reached, delete an app you sideloaded "
-                     "(say Lights) to free slots: Sticker Port + WebDriverAgent need 3.")
+                     "(say Lights) to free slots: Sticker Port + WebDriverAgent need 2.")
         wda = find_app(WDA_PREFIX)
     print(f"WebDriverAgent: {wda or 'NOT FOUND'}")
     if not app:
@@ -405,6 +405,9 @@ def install_over_wifi(what):
     port = cfg.get("iphone_rp_port") or next((p for ip, p in rp if ip == host), None)
     if not host or not port:
         sys.exit("Can't find the iPhone on the Wi-Fi. Unlock it (same Wi-Fi as this Pi) and try again.")
+    # WebDriverAgent's test bundle (PlugIns/*.xctest) is signed with the runner's own profile ("--extensions reuse"):
+    # with an App ID and profile of its own, iOS never installs that profile (it isn't an app extension) and refuses
+    # the bundle when it loads ("No matching profile found", WebDriverAgent "failed to bootstrap"). Uses 1 app slot.
     name, url = ("WebDriverAgent", f"{TOOLS_URL}/WDA.ipa") if what == "wda" else ("Sticker Port", APP_URL)
     ipa = os.path.join(DIR, "WDA.ipa" if what == "wda" else "Stickers.ipa")
     say(f"Installing {name} on the iPhone at {host} (signs it with your Apple ID; a minute or two)")
@@ -412,7 +415,8 @@ def install_over_wifi(what):
     waits = [int(x) for x in os.environ.get("STICKER_RETRY_WAITS", "90,240").split(",")]                     # Apple's sign-in server sometimes says 503 for a few minutes
     while True:
         p = subprocess.run([PS_BIN, "install", ipa, "--host", host, "--rp-port", str(port), "--dir", PS_DIR,
-                            "--extensions", "register"], capture_output=True, text=True, timeout=900,
+                            "--extensions", "reuse" if what == "wda" else "register"], capture_output=True,
+                           text=True, timeout=900,
                            stdin=subprocess.DEVNULL)
         out = (p.stdout + p.stderr).strip()
         print(out[-1500:])
@@ -439,7 +443,7 @@ def install_hint(out):
         return "Apple wants the 2-step code again. Run ~/.pi-sideload/bin/pi-sideload login once, then retry."
     if re.search(r"maximum|limit|too many|3 apps|MaxApp", out, re.I):
         return ("the free-account app limit is reached. Delete an app you sideloaded (say Lights): "
-                "Sticker Port + WebDriverAgent need 3 slots.")
+                "Sticker Port + WebDriverAgent need 2 slots.")
     if re.search(r"not found|connect|tunnel|timed? ?out", out, re.I):
         return "couldn't reach the iPhone. Keep it unlocked on the same Wi-Fi and try again."
     return "see the messages above."
@@ -457,13 +461,30 @@ OURS_MSG = re.compile(r"WebDriverAgent|XCTRunner|\.xctest|nishitrk\.wda|xctrunne
 TRUST_WORDS = (r"untrusted|not trusted|explicitly trusted|profile (has not|is not|isn.t|was not|could not|expired|invalid)|"
                r"no (valid )?provisioning profile|could(n.t| not) be verified|unable to verify|verification failed|"
                r"not verified|MISValidate\w* fail|0xe80080")
-STRONG = re.compile(r"Library not loaded|Symbol not found|couldn.t be loaded|Failed to load|dlopen|no suitable image|"
-                    r"not valid for use|invalid code ?signature|code ?signature (is )?(invalid|failed|not valid)|"
-                    + TRUST_WORDS + r"|denied|bootstrap failed|failed to bootstrap|launch(ing)? failed|failed to launch|"
-                    r"crash|terminat|SIGKILL|abort|Error Domain=", re.I)
+DECISIVE = re.compile(r"No matching profile|AppleMobileFileIntegrityError|Library not loaded|Symbol not found|"
+                      r"not valid for use in process|code ?signature (is )?(invalid|failed|not valid)|"
+                      r"invalid code ?signature|" + TRUST_WORDS, re.I)
+STRONG = re.compile(r"couldn.t be loaded|Failed to load|dlopen|no suitable image|denied|bootstrap failed|"
+                    r"failed to bootstrap|launch(ing)? failed|failed to launch|\bcrashed\b|SIGKILL|abort\(\)|"
+                    r"Error Domain=", re.I)
 CONTEXT = re.compile(r"\bsuccess|^Sending \S+ - ", re.I)      # e.g. "Bootstrap success!", "Sending <profile> - …"
 VERIFY_HELP = ("On the iPhone (it needs internet): Settings › General › VPN & Device Management › your Apple ID: "
                "WebDriverAgent should say Verified; if not, tap Verify App. Then run this again.")
+
+
+VIS = re.compile(r"\\M-(.)|\\M\^(.)|\\\^(.)")
+
+
+def unvis(text):
+    """syslog_relay writes non-ASCII bytes vis(3)-style (’ comes out as \\M-b\\M^@\\M^Y); turn them back into text."""
+    if not text.isascii() or ("\\M" not in text and "\\^" not in text):
+        return text
+    raw = VIS.sub(lambda m: chr(0x80 | ord(m[1])) if m[1] else chr(0x80 | (ord(m[2]) ^ 0x40)) if m[2]
+                  else chr(ord(m[3]) ^ 0x40), text)
+    try:
+        return raw.encode("latin-1").decode("utf-8")
+    except (UnicodeEncodeError, UnicodeDecodeError):
+        return text
 
 
 def phone_log_entries(path):
@@ -474,6 +495,7 @@ def phone_log_entries(path):
     except OSError:
         return entries
     for line in text.replace("\x00", "").splitlines():
+        line = unvis(line)
         m = LOG_ENTRY.match(line.strip())
         if m:
             entries.append(list(m.groups()))
@@ -488,13 +510,14 @@ def short_paths(text):
 
 def wda_reasons(entries):
     """The iPhone's log lines about WebDriverAgent, in time order, each once: (score, time, process, message).
-    3 = says what went wrong, 2 = an error from WebDriverAgent or testmanagerd, 1 = context."""
+    4 = says exactly what went wrong, 3 = a failure, 2 = an error from WebDriverAgent or testmanagerd, 1 = context."""
     found, seen = [], set()
     for t, proc, level, msg in entries:
         if not (OURS_PROC.search(proc) or OURS_MSG.search(msg)):
             continue
         msg = short_paths(" ".join(msg.split()))
-        score = 1 if CONTEXT.search(msg) else 3 if STRONG.search(msg) else 2 if level in ("Error", "Fault") else 1
+        score = (1 if CONTEXT.search(msg) else 4 if DECISIVE.search(msg) else 3 if STRONG.search(msg)
+                 else 2 if level in ("Error", "Fault") else 1)
         key = re.sub(r"[0-9A-Fa-f-]{8,}|\d+", "#", msg)[:200]
         if key not in seen:
             seen.add(key)
@@ -546,6 +569,10 @@ def explain_wda_failure(said, reasons):
     if lib:
         return (f"iOS couldn't load WebDriverAgent's test code: {lib.group(1)}: {lib.group(2).rstrip('.,')}. That's the "
                 f"WebDriverAgent build, not your iPhone settings.")
+    if re.search(r"No matching profile|AppleMobileFileIntegrityError Code=-413", " ".join(r[3] for r in reasons)):
+        return ("iOS refused WebDriverAgent's test code: no matching provisioning profile (it was signed as an app of "
+                "its own). Install WebDriverAgent again from Frame; it's now signed with the runner's profile: "
+                f"curl -fsSL https://raw.githubusercontent.com/{REPO}/main/pi/imessage.sh | bash -s install-wda")
     if best and re.search(TRUST_WORDS, best[3], re.I):
         return f"iOS won't run this copy of WebDriverAgent yet. iPhone says: {gist(best[3], 220)}. {VERIFY_HELP}"
     if best:

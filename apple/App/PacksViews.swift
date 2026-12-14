@@ -436,7 +436,7 @@ struct LiftHelpView: View {
                         .font(.subheadline)
                 }
                 Section("Before you start") {
-                    Row(n: 1, text: "Free 3 app slots: this app, plus 2 for WebDriverAgent. Remove Lights for now; it goes back after.")
+                    Row(n: 1, text: "Free 2 app slots: this app and WebDriverAgent.")
                     Row(n: 2, text: "Plug the iPhone into the Pi that does the tapping with a data cable, and keep it unlocked with this app open. It keeps the screen on.")
                     Row(n: 3, text: "Animated stickers go in as stills. WhatsApp keeps them animated.")
                 }

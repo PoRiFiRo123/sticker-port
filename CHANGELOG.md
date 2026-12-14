@@ -30,3 +30,7 @@
 - Log lines are ranked (what went wrong > errors > context such as "Bootstrap success!" or the profile check), so a
   routine "Sending <profile>…" line is no longer taken for the reason. WebDriverAgent gets one more try after 20 s
   (iOS may still be checking a freshly installed copy with Apple). `diagnose` also reads a new crash report, if any.
+- install-wda signs WebDriverAgent's test bundle with the runner's own profile (pi-sideload `--extensions reuse`).
+  Registered as an app of its own, its profile never reached the iPhone (it isn't an app extension) and iOS refused
+  the bundle: amfid "No matching profile found" (-413), "code signature invalid", "failed to bootstrap" 103.
+  WebDriverAgent now takes 1 app slot, not 2. The iPhone's log is decoded (’ instead of \M-b\M^@\M^Y).

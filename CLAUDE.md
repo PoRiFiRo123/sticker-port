@@ -26,8 +26,9 @@ Load the `sticker-port-dev` skill (`.claude/skills/sticker-port-dev/SKILL.md`) b
 ## Rules
 - Look: same as Room Lights / Frame / Paisa Pulse — system grouped surfaces, Liquid Glass only for floating controls
   (behind `#available(iOS 26.0, *)`), one accent (default green), system tab bar.
-- **No extensions** (one free Apple ID app slot). Ask before adding one. WebDriverAgent takes 2 more slots, only while
-  the Pi adds stickers.
+- **No extensions** (one free Apple ID app slot). Ask before adding one. WebDriverAgent takes 1 more slot, only while
+  the Pi adds stickers (install-wda signs its test bundle with the runner's profile, `--extensions reuse`: with an App
+  ID of its own iOS refuses it, "No matching profile found").
 - Keep the sp-* accessibility ids and the deep link stable: pi/imessage.py depends on them.
 - Pack identifiers (`tech.nishitrk.stickers.s<N>` / `.a<N>`) must never change: WhatsApp uses them to update packs.
 - No Swift compiler in Claude's environment: push and read the CI run (REST: `gh api repos/PoRiFiRo123/sticker-port/actions/runs`).
