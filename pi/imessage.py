@@ -20,6 +20,7 @@ with a cable to the iPhone does the tapping.
     python3 imessage.py status    how far it's got        stop    stops after the current sticker
     python3 imessage.py run       same as start, in the foreground        log    the last lines of the log
     python3 imessage.py retry     tries the ones that didn't go in again (retry ql: in the Quick Look viewer instead)
+    python3 imessage.py diagnose  starts WebDriverAgent once while recording the iPhone's log; keeps the lines about why
     python3 imessage.py whatsapp  adds every pack to WhatsApp (opens each, taps Add to WhatsApp), in the background
                                   (whatsapp retry: the packs that didn't go in; run-whatsapp: in the foreground)
 
@@ -935,6 +936,52 @@ def run_whatsapp(only=None):
         bridge.stop()
 
 
+def diagnose():
+    """Starts WebDriverAgent once while recording the iPhone's system log, and keeps the lines that say why it failed."""
+    check_os()
+    runner = find_app(WDA_PREFIX)
+    if not runner:
+        sys.exit("WebDriverAgent isn't on the iPhone (install-wda on Frame).")
+    folder = os.path.join(DIR, "diag-" + time.strftime("%Y%m%d-%H%M%S"))
+    os.makedirs(folder)
+    logpath = os.path.join(folder, "iphone.log")
+    say("Recording the iPhone's log while WebDriverAgent starts (about 30 s)…")
+    err, bridge = "", Bridge(runner)
+    with open(logpath, "w") as lf:
+        relay = subprocess.Popen([BIN, "syslog_relay"], stdout=lf, stderr=subprocess.STDOUT,
+                                 stdin=subprocess.DEVNULL, start_new_session=True)
+        time.sleep(3)
+        try:
+            bridge.start(timeout=60)
+            print("WebDriverAgent started fine this time.")
+        except WDAError as e:
+            err = str(e)
+        finally:
+            time.sleep(5)
+            bridge.stop()
+            try:
+                os.killpg(relay.pid, signal.SIGTERM)
+            except OSError:
+                pass
+    with open(os.path.join(folder, "xctest.txt"), "w") as f:
+        f.write("\n".join(getattr(bridge, "lines", [])) + ("\n\n" + err if err else "") + "\n")
+    keys = re.compile(r"XCTRunner|WebDriverAgent|testmanagerd|xctest|bootstrap|amfid|AppleMobileFileIntegrity|dyld|"
+                      r"code signature|codesign|Sandbox|XCTest|DTServiceHub|runningboard.*(wda|Runner)", re.I)
+    try:
+        lines = open(logpath, errors="replace").read().splitlines()
+    except OSError:
+        lines = []
+    hits = [l for l in lines if keys.search(l)]
+    with open(os.path.join(folder, "relevant.txt"), "w") as f:
+        f.write("\n".join(hits) + "\n")
+    say(f"{len(hits)} relevant lines (of {len(lines)}). The last ones:")
+    for l in hits[-45:]:
+        print("  " + l[:300])
+    print(f"\nSaved in {folder}  (relevant.txt is the one to send)")
+    if err:
+        print("\nWebDriverAgent: " + err[:300])
+
+
 def start(cmd="run"):
     if running():
         sys.exit("Already running. status / log / stop.")
@@ -1036,6 +1083,8 @@ def main():
             start("run-whatsapp")
     elif cmd == "run-whatsapp":
         run_whatsapp()
+    elif cmd == "diagnose":
+        diagnose()
     elif cmd == "start":
         start()
     elif cmd == "stop":
