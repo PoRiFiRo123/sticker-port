@@ -178,6 +178,10 @@ def setup(update=False):
     if not shutil.which("usbmuxd") and not os.path.exists("/usr/sbin/usbmuxd"):
         if subprocess.run(["sudo", "apt-get", "install", "-y", "usbmuxd"]).returncode != 0:
             sys.exit("Couldn't install usbmuxd. Try: sudo apt-get update && sudo apt-get install -y usbmuxd")
+    try:   # it normally starts when an iPhone is plugged in; start it in case the phone was already there
+        subprocess.run(["sudo", "systemctl", "start", "usbmuxd"], capture_output=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
     print("ok")
 
     say("2/5 idevice-tools")
@@ -194,7 +198,8 @@ def setup(update=False):
         print(out[-400:])
         ok, out = tools("ideviceinfo", timeout=60)
     if not ok:
-        sys.exit(f"Can't reach the iPhone over USB:\n{out[-800:]}\n\nIs it plugged in, unlocked, and set to Trust this Pi?")
+        sys.exit(f"Can't reach the iPhone over USB:\n{out[-800:]}\n\nUnplug the cable and plug it back in, unlock the "
+                 "iPhone (tap Trust if it asks), then run setup again. A charge-only cable won't work.")
     info = dict(re.findall(r'"?(DeviceName|ProductVersion|ProductType)"?\s*[:=]\s*"?([^",\n]+)', out))
     print(f"{info.get('DeviceName', 'iPhone')} · iOS {info.get('ProductVersion', '?')} · {info.get('ProductType', '?')}")
 
@@ -231,7 +236,7 @@ def setup(update=False):
     if not app:
         print(f"\nInstall Sticker Port and import your zip first ({APP_URL}).")
         return
-    say("Ready. Next: probe (tries one sticker).")
+    say("Ready. Next: whatsapp (adds every pack to WhatsApp) or probe (the iMessage stickers).")
 
 
 def install_ddi():
