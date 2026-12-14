@@ -452,9 +452,18 @@ class WDAError(Exception):
 
 
 LOG_ENTRY = re.compile(r"^\w{3}\s+\d+\s+(\d\d:\d\d:\d\d)\s+.*?\s(\S+?)\[\d+\]\s*<(\w+)>:\s?(.*)$")
-WDA_WHY = re.compile(r"Failed to load|Library not loaded|Symbol not found|couldn.t be loaded|dlopen|no suitable image|"
-                     r"code ?signature|not valid for use|untrusted|not trusted|provisioning|entitlement|denied|"
-                     r"bootstrap|Reason:", re.I)
+OURS_PROC = re.compile(r"WebDriverAgent|XCTRunner|testmanagerd", re.I)
+OURS_MSG = re.compile(r"WebDriverAgent|XCTRunner|\.xctest|nishitrk\.wda|xctrunner", re.I)
+TRUST_WORDS = (r"untrusted|not trusted|explicitly trusted|profile (has not|is not|isn.t|was not|could not|expired|invalid)|"
+               r"no (valid )?provisioning profile|could(n.t| not) be verified|unable to verify|verification failed|"
+               r"not verified|MISValidate\w* fail|0xe80080")
+STRONG = re.compile(r"Library not loaded|Symbol not found|couldn.t be loaded|Failed to load|dlopen|no suitable image|"
+                    r"not valid for use|invalid code ?signature|code ?signature (is )?(invalid|failed|not valid)|"
+                    + TRUST_WORDS + r"|denied|bootstrap failed|failed to bootstrap|launch(ing)? failed|failed to launch|"
+                    r"crash|terminat|SIGKILL|abort|Error Domain=", re.I)
+CONTEXT = re.compile(r"\bsuccess|^Sending \S+ - ", re.I)      # e.g. "Bootstrap success!", "Sending <profile> - …"
+VERIFY_HELP = ("On the iPhone (it needs internet): Settings › General › VPN & Device Management › your Apple ID: "
+               "WebDriverAgent should say Verified; if not, tap Verify App. Then run this again.")
 
 
 def phone_log_entries(path):
@@ -478,20 +487,25 @@ def short_paths(text):
 
 
 def wda_reasons(entries):
-    """The iPhone's log entries about WebDriverAgent not starting: the telling ones first, each once."""
+    """The iPhone's log lines about WebDriverAgent, in time order, each once: (score, time, process, message).
+    3 = says what went wrong, 2 = an error from WebDriverAgent or testmanagerd, 1 = context."""
     found, seen = [], set()
     for t, proc, level, msg in entries:
-        ours = re.search(r"WebDriverAgent|XCTRunner|testmanagerd", proc, re.I) or \
-            re.search(r"WebDriverAgent|XCTRunner|\.xctest|nishitrk\.wda", msg, re.I)
-        if not ours or re.search(r"success", msg, re.I):
+        if not (OURS_PROC.search(proc) or OURS_MSG.search(msg)):
             continue
-        score = 2 if WDA_WHY.search(msg) else 1 if level in ("Error", "Fault") else 0
+        msg = short_paths(" ".join(msg.split()))
+        score = 1 if CONTEXT.search(msg) else 3 if STRONG.search(msg) else 2 if level in ("Error", "Fault") else 1
         key = re.sub(r"[0-9A-Fa-f-]{8,}|\d+", "#", msg)[:200]
-        if score and key not in seen:
+        if key not in seen:
             seen.add(key)
-            found.append((score, t, proc.split("(")[0], short_paths(" ".join(msg.split()))))
-    found.sort(key=lambda r: -r[0])
+            found.append((score, t, proc.split("(")[0], msg))
     return found
+
+
+def telling(reasons, n=8, context=False):
+    """The n most telling lines, back in time order (with context: also lines like "Bootstrap success!")."""
+    keep = sorted(sorted(reasons, key=lambda r: -r[0])[:n], key=lambda r: r[1])
+    return keep if context else [r for r in keep if r[0] >= 2] or keep
 
 
 def gist(msg, n=300):
@@ -500,20 +514,44 @@ def gist(msg, n=300):
     return ("…" + msg[m.start():m.start() + n]) if m and m.start() > 60 else msg[:n]
 
 
+def crash_names():
+    """Crash reports on the iPhone (after moving new ones where they can be read)."""
+    tools("crash_logs", "flush", timeout=60)
+    ok, out = tools("crash_logs", "list", timeout=60)
+    return set(re.findall(r'"([^"]+\.ips)"', out)) if ok else set()
+
+
+def crash_summary(path):
+    """Why a process died, from its .ips crash report (a JSON header line, then a JSON body)."""
+    try:
+        text = open(path, errors="replace").read()
+        body = json.loads(text[text.index("\n") + 1:])
+    except (OSError, ValueError):
+        return ""
+    exc, term = body.get("exception") or {}, body.get("termination") or {}
+    parts = [f"{exc.get('type', '')} {exc.get('signal', '')}".strip(),
+             f"{term.get('namespace', '')} {term.get('indicator', '')}".strip()]
+    parts += [str(x) for x in (term.get("reasons") or term.get("details") or [])][:3]
+    parts += [f"{k}: {' '.join(map(str, v))[:150]}" for k, v in list((body.get("asi") or {}).items())[:2]]
+    return short_paths(" | ".join(" ".join(p.split()) for p in parts if p))[:700]
+
+
 def explain_wda_failure(said, reasons):
-    """One line for the user: what the launcher said, what the iPhone said, and what to do."""
-    why = next((r[3] for r in reasons if r[0] == 2), "")
+    """One line for the user: what went wrong and what to do."""
+    said = re.sub(r"\s*\(untrusted developer certificate[^)]*\)?|\[XCTest\]\s*", "", said.split("Error:")[-1]).strip()[:160]
+    also = f" (WebDriverAgent: {said})" if said else ""
+    top = max((r[0] for r in reasons), default=0)
+    best = next((r for r in reasons if r[0] == top), None) if top >= 2 else None
     lib = re.search(r"(Library not loaded|Symbol not found): (\S+)", " ".join(r[3] for r in reasons))
     if lib:
         return (f"iOS couldn't load WebDriverAgent's test code: {lib.group(1)}: {lib.group(2).rstrip('.,')}. That's the "
                 f"WebDriverAgent build, not your iPhone settings.")
-    if re.search(r"code ?signature|not valid for use|untrusted|not trusted|provisioning|entitlement", why, re.I):
-        return f"iOS wouldn't start WebDriverAgent. iPhone says: {gist(why)} — {TRUST_HELP}"
-    if why:
-        return f"iOS wouldn't start WebDriverAgent. iPhone says: {gist(why)}"
+    if best and re.search(TRUST_WORDS, best[3], re.I):
+        return f"iOS won't run this copy of WebDriverAgent yet. iPhone says: {gist(best[3], 220)}. {VERIFY_HELP}"
+    if best:
+        return f"iOS wouldn't start WebDriverAgent. iPhone says: {gist(best[3], 260)}{also}"
     if said:
-        return (f"iOS wouldn't start WebDriverAgent ({said.split('Error:')[-1].strip()[:160]}). Nothing about it in the "
-                f"iPhone's log. Run: {CLI} diagnose")
+        return f"iOS wouldn't start WebDriverAgent ({said}). Nothing telling in the iPhone's log. Run: {CLI} diagnose"
     return ("WebDriverAgent didn't start. Keep the iPhone unlocked; check Settings › Developer › Enable UI Automation "
             "is on.")
 
@@ -576,10 +614,11 @@ class Bridge:
             time.sleep(3)                                   # the iPhone's last log lines
             self.stop()
             self._stop_phone_log()
-            said = next((l for l in self.lines if "Error" in l or "error" in l), "")
+            said = next((l for l in self.lines if "Bootstrap FAILED" in l), "") or \
+                next((l for l in self.lines if "Error" in l or "error" in l), "")
             reasons = wda_reasons(phone_log_entries(self.phone_log))
-            for r in reasons[:6]:
-                log(f"  iphone: {r[1]} {r[2]}: {r[3][:500]}")
+            for _, t, proc, msg in telling(reasons):
+                log(f"  iphone: {t} {proc}: {gist(msg, 220)}")
             raise WDAError(" ".join(explain_wda_failure(said, reasons).split()))
         self._stop_phone_log()
         try:
@@ -802,7 +841,15 @@ def ui_labels(xml):
 def connect():
     check_os()
     bridge = Bridge(need_wda())
-    wda = WDA(bridge.start())
+    try:
+        url = bridge.start()
+    except WDAError as e:
+        if re.search(r"Library not loaded|Symbol not found", str(e)):
+            raise
+        log("WebDriverAgent didn't start; trying once more in 20 s (iOS may still be checking it with Apple)")
+        time.sleep(20)
+        url = bridge.start()
+    wda = WDA(url)
     wda.start_session()
     return bridge, wda
 
@@ -1076,6 +1123,7 @@ def diagnose():
     except WDAError as e:
         sys.exit(str(e))
     say("Starting WebDriverAgent once while reading the iPhone's log (up to a minute)…")
+    crashes_before = crash_names()
     bridge, err = Bridge(runner), ""
     try:
         bridge.start(timeout=90)
@@ -1092,11 +1140,23 @@ def diagnose():
     reasons = wda_reasons(phone_log_entries(bridge.phone_log))
     with open(os.path.join(folder, "why.txt"), "w") as f:
         f.write("\n".join(bridge.lines) + "\n\n" + "\n".join(f"{t} {p}: {m}" for _, t, p, m in reasons) + "\n")
-    say("What the iPhone said:")
-    for _, t, proc, msg in reasons[:8]:
-        print(f"  {t} {proc}: {gist(msg, 260)}")
+    say("What the iPhone's log said:")
+    for _, t, proc, msg in telling(reasons, 14, context=True):
+        print(f"  {t} {proc}: {gist(msg, 200)}")
     if not reasons:
         print("  nothing about WebDriverAgent. Is the iPhone unlocked and plugged into this Pi?")
+    launcher = [re.sub(r"\s*\(untrusted developer certificate[^)]*\)?", "", l.strip())
+                for l in bridge.lines if re.search(r"error|fail|bootstrap", l, re.I)][:4]
+    if launcher:
+        say("What the launcher said:")
+        print("\n".join("  " + l[:220] for l in launcher))
+    time.sleep(2)
+    crashed = sorted(n for n in crash_names() - crashes_before if re.search(r"WebDriverAgent|XCTRunner|xctest", n, re.I))
+    if crashed:
+        path = os.path.join(folder, crashed[-1].split("/")[-1])
+        ok, _ = tools("crash_logs", "pull", crashed[-1], path, timeout=60)
+        say("WebDriverAgent crashed on the iPhone:")
+        print("  " + ((crash_summary(path) or "(couldn't read the report)") if ok else "(couldn't copy the report)"))
     print(f"\n{err}\n\nSaved in {folder}")
 
 
@@ -1135,7 +1195,11 @@ def start(cmd="run"):
                 except OSError:
                     said = ""
                 reason = (new.strip()[-600:] + "\n" + said[-900:]).strip() or f"No reason given. See: {CLI} log"
+            last = new[new.rfind("starting WebDriverAgent"):] if "starting WebDriverAgent" in new else new
+            iphone = [l.split("  iphone: ", 1)[1] for l in last.splitlines() if "  iphone: " in l]
             print("It stopped before it began.\n" + reason)
+            if iphone:
+                print("\nThe iPhone's log said:\n" + "\n".join("  " + l for l in iphone))
             return
     print(f"Still starting… check with: {CLI} status")
 

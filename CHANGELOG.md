@@ -25,3 +25,8 @@
   ("failed to bootstrap", NSError 103). Its search paths put the disk image's usr/lib first, so the phone's copy wins.
 - pi/imessage.py reads the iPhone's log while WebDriverAgent starts; when iOS refuses it, the error says what the
   iPhone said (library not loaded, code signature…) instead of a guess. New `diagnose` command.
+- Never stops without a reason: iPhone not on USB / locked / not trusting the Pi / WebDriverAgent missing each get a
+  plain message, and anything else the background job hits is shown by `whatsapp`/`start`.
+- Log lines are ranked (what went wrong > errors > context such as "Bootstrap success!" or the profile check), so a
+  routine "Sending <profile>…" line is no longer taken for the reason. WebDriverAgent gets one more try after 20 s
+  (iOS may still be checking a freshly installed copy with Apple). `diagnose` also reads a new crash report, if any.
