@@ -184,9 +184,46 @@ def reachable(host, port=80, timeout=10):
         return False
 
 
+TOOLS_SAID = ""     # what idevice-tools said when it last couldn't list the apps
+
+
 def installed_apps():
+    global TOOLS_SAID
     ok, out = tools("instproxy", "lookup", timeout=60)
-    return [l.strip() for l in out.splitlines() if re.match(r"^[\w.-]+$", l.strip())] if ok else None
+    apps = [l.strip() for l in out.splitlines() if re.match(r"^[\w-]+(\.[\w-]+)+$", l.strip())] if ok else []
+    if not apps:                 # a phone with Sticker Port on it always has some; none means it didn't answer
+        TOOLS_SAID = out
+        return None
+    return apps
+
+
+def usb_trouble(said):
+    """Why the Pi couldn't talk to the iPhone over USB, in plain words, from what idevice-tools said."""
+    first = next((l.strip() for l in said.splitlines() if l.strip()), "no answer")[:160]
+    if re.search(r"usbmu?xd|Connection refused|No such file or directory", said, re.I):
+        return "usbmuxd isn't running on this Pi. Run setup, then this again."
+    if re.search(r"locked|PasswordProtected", said, re.I):
+        return "The iPhone is locked. Unlock it, then run this again."
+    if re.search(r"pair|trust|InvalidHostID", said, re.I):
+        return "The iPhone doesn't trust this Pi right now. Unlock it, tap Trust if it asks, run setup, then this again."
+    if re.search(r"No devices|device not found|not found", said, re.I):
+        return ("The Pi doesn't see the iPhone over USB. Check the cable (a data cable, in the Pi's USB port) and "
+                "unlock the iPhone, then run this again.")
+    if re.search(r"timed out", said, re.I):
+        return "The iPhone didn't answer over USB. Unplug and replug the cable, unlock the iPhone, run this again."
+    return f"The Pi couldn't talk to the iPhone over USB ({first}). Unlock it, check the cable, run this again."
+
+
+def need_wda():
+    """WebDriverAgent's ID on the iPhone, or WDAError with why not (the background job logs it for start/status)."""
+    apps = installed_apps()
+    if apps is None:
+        raise WDAError(usb_trouble(TOOLS_SAID))
+    runner = next((a for a in apps if a == WDA_PREFIX or a.startswith(WDA_PREFIX + ".")), None)
+    if not runner:
+        raise WDAError("WebDriverAgent isn't on the iPhone. Install it from Frame (iPhone unlocked, same Wi-Fi): "
+                       f"curl -fsSL https://raw.githubusercontent.com/{REPO}/main/pi/imessage.sh | bash -s install-wda")
+    return runner
 
 
 def find_app(prefix):
@@ -252,7 +289,7 @@ def setup(update=False):
     say("5/5 Apps on the iPhone")
     apps = installed_apps()
     if apps is None:
-        sys.exit("Couldn't list the apps on the iPhone.")
+        sys.exit(usb_trouble(TOOLS_SAID))
     app = find_app(APP_PREFIX)
     print(f"Sticker Port: {app or 'NOT INSTALLED'}")
     wda = find_app(WDA_PREFIX)
@@ -764,10 +801,7 @@ def ui_labels(xml):
 
 def connect():
     check_os()
-    runner = find_app(WDA_PREFIX)
-    if not runner:
-        sys.exit("WebDriverAgent isn't on the iPhone. Run setup first.")
-    bridge = Bridge(runner)
+    bridge = Bridge(need_wda())
     wda = WDA(bridge.start())
     wda.start_session()
     return bridge, wda
@@ -1037,9 +1071,10 @@ def run_whatsapp(only=None):
 def diagnose():
     """Starts WebDriverAgent once and shows what the iPhone's log says about it; keeps copies in diag-<time>/."""
     check_os()
-    runner = find_app(WDA_PREFIX)
-    if not runner:
-        sys.exit("WebDriverAgent isn't on the iPhone (install-wda on Frame).")
+    try:
+        runner = need_wda()
+    except WDAError as e:
+        sys.exit(str(e))
     say("Starting WebDriverAgent once while reading the iPhone's log (up to a minute)…")
     bridge, err = Bridge(runner), ""
     try:
@@ -1069,7 +1104,9 @@ def start(cmd="run"):
     if running():
         sys.exit("Already running. status / log / stop.")
     os.makedirs(DIR, exist_ok=True)
-    out = open(os.path.join(DIR, "run.out"), "a")     # tracebacks; the log itself goes to run.log
+    out_path = os.path.join(DIR, "run.out")
+    out_seen = os.path.getsize(out_path) if os.path.exists(out_path) else 0
+    out = open(out_path, "a")     # exit messages and tracebacks; the log itself goes to run.log
     p = subprocess.Popen([sys.executable, os.path.abspath(__file__), cmd], stdout=out, stderr=subprocess.STDOUT,
                          stdin=subprocess.DEVNULL, start_new_session=True)
     with open(PID, "w") as f:
@@ -1090,7 +1127,15 @@ def start(cmd="run"):
         if p.poll() is not None:
             reason = next((l.split(" ", 2)[-1] for l in reversed(new.splitlines())
                            if "Couldn't go on:" in l), "").replace("Couldn't go on: ", "")
-            print("It stopped before it began.\n" + (reason or new[-600:]))
+            if not reason:
+                try:
+                    with open(out_path, errors="replace") as f:
+                        f.seek(out_seen)
+                        said = f.read().strip()
+                except OSError:
+                    said = ""
+                reason = (new.strip()[-600:] + "\n" + said[-900:]).strip() or f"No reason given. See: {CLI} log"
+            print("It stopped before it began.\n" + reason)
             return
     print(f"Still starting… check with: {CLI} status")
 
@@ -1190,6 +1235,7 @@ def main():
 
 
 if __name__ == "__main__":
+    background = sys.argv[1:2] in (["run"], ["run-whatsapp"])
     try:
         main()
     except WDAError as e:
@@ -1198,3 +1244,11 @@ if __name__ == "__main__":
         sys.exit(1)
     except KeyboardInterrupt:
         sys.exit(130)
+    except SystemExit as e:
+        if background and isinstance(e.code, str) and e.code:
+            log(f"Couldn't go on: {e.code}")
+        raise
+    except Exception as e:
+        if background:
+            log(f"Couldn't go on: {type(e).__name__}: {e} (details: {DIR}/run.out)")
+        raise
