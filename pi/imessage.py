@@ -303,15 +303,39 @@ def install_over_wifi(what):
     ipa = os.path.join(DIR, "WDA.ipa" if what == "wda" else "Stickers.ipa")
     say(f"Installing {name} on the iPhone at {host} (signs it with your Apple ID; a minute or two)")
     download(url, ipa)
-    p = subprocess.run([PS_BIN, "install", ipa, "--host", host, "--rp-port", str(port), "--dir", PS_DIR,
-                        "--extensions", "register"], capture_output=True, text=True, timeout=900, stdin=subprocess.DEVNULL)
-    print((p.stdout + p.stderr).strip()[-1500:])
-    if p.returncode != 0:
-        sys.exit(f"{name} didn't install. If it says the app limit is reached, delete an app you sideloaded (say "
-                 "Lights): Sticker Port + WebDriverAgent need 3 slots.")
+    waits = [int(x) for x in os.environ.get("STICKER_RETRY_WAITS", "90,240").split(",")]                     # Apple's sign-in server sometimes says 503 for a few minutes
+    while True:
+        p = subprocess.run([PS_BIN, "install", ipa, "--host", host, "--rp-port", str(port), "--dir", PS_DIR,
+                            "--extensions", "register"], capture_output=True, text=True, timeout=900,
+                           stdin=subprocess.DEVNULL)
+        out = (p.stdout + p.stderr).strip()
+        print(out[-1500:])
+        if p.returncode == 0:
+            break
+        apple_busy = re.search(r"grandslam|gsa\.apple\.com|Service Temporarily Unavailable|\b50[23]\b", out)
+        if apple_busy and waits:
+            wait = waits.pop(0)
+            say(f"Apple's sign-in server is busy (that's on Apple's side). Trying again in {round(wait / 60, 1):g} min…")
+            time.sleep(wait)
+            continue
+        sys.exit(f"{name} didn't install: {install_hint(out)}")
     say(f"{name} is on the iPhone." + (" Now plug the iPhone into the other Pi and run setup there." if what == "wda" else ""))
     if what == "wda":
         print("Its icon closes straight away if you tap it. That's normal: it's a test runner, and only the Pi can start it.")
+
+
+def install_hint(out):
+    """One plain line for the usual ways a pi-sideload install fails."""
+    if re.search(r"grandslam|gsa\.apple\.com|Service Temporarily Unavailable|\b50[23]\b", out):
+        return "Apple's sign-in server isn't answering (on Apple's side). Try again in 15-30 minutes."
+    if re.search(r"2FA|two.factor|verification code|SecondaryAuth", out, re.I):
+        return "Apple wants the 2-step code again. Run ~/.pi-sideload/bin/pi-sideload login once, then retry."
+    if re.search(r"maximum|limit|too many|3 apps|MaxApp", out, re.I):
+        return ("the free-account app limit is reached. Delete an app you sideloaded (say Lights): "
+                "Sticker Port + WebDriverAgent need 3 slots.")
+    if re.search(r"not found|connect|tunnel|timed? ?out", out, re.I):
+        return "couldn't reach the iPhone. Keep it unlocked on the same Wi-Fi and try again."
+    return "see the messages above."
 
 
 # ---------------------------------------------------------------- WebDriverAgent
