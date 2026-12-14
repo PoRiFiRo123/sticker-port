@@ -65,6 +65,10 @@ ADD_LABELS = [s.strip() for s in os.environ.get("STICKER_ADD_LABEL", "Add Sticke
 WA_BUNDLE = "net.whatsapp.WhatsApp"
 WA_LABELS = [s.strip() for s in os.environ.get("STICKER_WA_LABEL", "Add to WhatsApp").split("|") if s.strip()]
 
+CLI = os.environ.get("STICKER_CLI") or f"python3 {os.path.abspath(__file__)}"
+TRUST_HELP = ("On the iPhone: Settings › General › VPN & Device Management › under Developer App tap your Apple ID › "
+              "Trust (and Verify App if it's there). Also Settings › Developer › Enable UI Automation must be on. "
+              "Then run the same command again.")
 HOLD = float(os.environ.get("STICKER_HOLD", "1.2"))      # seconds to touch and hold
 AFTER = float(os.environ.get("STICKER_AFTER", "1.0"))    # wait after Add Sticker before the next one
 
@@ -421,24 +425,31 @@ class Bridge:
                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
                                      stdin=subprocess.DEVNULL, start_new_session=True)
         found = threading.Event()
+        self.lines = []
 
         def pump():
             for line in self.proc.stdout:
                 line = line.rstrip()
+                self.lines.append(line)
                 m = re.search(r"WDA URL:\s*(\S+)", line)
                 if m:
                     self.url = m.group(1).rstrip("/")
                     found.set()
                 if line and ("error" in line.lower() or "WDA" in line or "XCTest" in line):
-                    log(f"  wda: {line[:200]}")
+                    log(f"  wda: {line[:400]}")
+                if "failed to bootstrap" in line or "Error:" in line:
+                    found.set()
             found.set()
 
         threading.Thread(target=pump, daemon=True).start()
         found.wait(timeout)
         if not self.url:
             self.stop()
-            raise WDAError("WebDriverAgent didn't start. Is the iPhone unlocked, and is "
-                           "Settings › Developer › Enable UI Automation on?")
+            said = next((l for l in self.lines if "Error" in l or "error" in l), "")
+            if "bootstrap" in said or "untrusted" in said or "103" in said:
+                raise WDAError(f"iOS wouldn't start WebDriverAgent ({said.split('Error:')[-1].strip()[:160]}). {TRUST_HELP}")
+            raise WDAError("WebDriverAgent didn't start" + (f" ({said[:160]})" if said else "") + ". Keep the iPhone "
+                           "unlocked; check Settings › Developer › Enable UI Automation is on.")
         log(f"WebDriverAgent at {self.url}")
         return self.url
 
@@ -933,7 +944,25 @@ def start(cmd="run"):
                          stdin=subprocess.DEVNULL, start_new_session=True)
     with open(PID, "w") as f:
         f.write(str(p.pid))
-    print(f"Started (pid {p.pid}). It keeps going if you close SSH.\n  status: python3 {sys.argv[0]} status\n  stop:   python3 {sys.argv[0]} stop")
+    print("Starting WebDriverAgent on the iPhone (up to a minute)…", flush=True)
+    seen = os.path.getsize(LOG) if os.path.exists(LOG) else 0
+    for _ in range(120):
+        time.sleep(1)
+        try:
+            with open(LOG) as f:
+                f.seek(seen)
+                new = f.read()
+        except OSError:
+            new = ""
+        if "WebDriverAgent at" in new:
+            print(f"Running. It keeps going if you close SSH.\n  progress: {CLI} status\n  stop:     {CLI} stop")
+            return
+        if p.poll() is not None:
+            reason = next((l.split(" ", 2)[-1] for l in reversed(new.splitlines())
+                           if "Couldn't go on:" in l), "").replace("Couldn't go on: ", "")
+            print("It stopped before it began.\n" + (reason or new[-600:]))
+            return
+    print(f"Still starting… check with: {CLI} status")
 
 
 def running():
@@ -965,13 +994,16 @@ def status():
     st = load_state()
     total, nxt, added = st.get("total"), st.get("next", 0), st.get("added", 0)
     failed = [k for k, v in st.get("results", {}).items() if v != "added"]
-    print(f"{'Running' if running() else 'Not running'} · viewer: {st.get('mode', 'not probed yet')}")
-    if total:
-        print(f"iMessage: {nxt} of {total} gone through · {added} added · {len(failed)} didn't go in")
+    print("Running" if running() else "Not running")
     wa = st.get("wa") or {}
     if wa.get("total"):
         ok = sum(1 for v in wa.get("results", {}).values() if v in ("added", "tapped"))
         print(f"WhatsApp: {wa.get('next', 0)} of {wa['total']} packs gone through · {ok} added")
+    if total:
+        print(f"iMessage stickers: {nxt} of {total} gone through · {added} added · {len(failed)} didn't go in")
+    elif st.get("mode"):
+        print(f"iMessage stickers: probe worked ({st['mode']} viewer); not started yet")
+    print("Last log lines:")
     tail(8)
 
 
@@ -1026,4 +1058,11 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except WDAError as e:
+        log(f"Couldn't go on: {e}")
+        print(f"\n{e}", file=sys.stderr)
+        sys.exit(1)
+    except KeyboardInterrupt:
+        sys.exit(130)
